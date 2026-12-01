@@ -1,0 +1,10 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: dls-rga-process-tool
+  title: dls-rga-process-tool
+  description: Tool for scanning RGAs
+spec:
+  type: application
+  lifecycle: production
+  owner: 

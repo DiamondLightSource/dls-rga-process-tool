@@ -1,0 +1,10 @@
+MultiplierInfo  OK
+  InhibitWhenFilamentOff Yes
+  InhibitWhenRVCHeaterOn Yes
+  MultiplierOn  No
+  LockedByFilament  Yes
+  LockedByRVC No
+  LockedBySoftware  No
+  HardwareTripped No
+
+

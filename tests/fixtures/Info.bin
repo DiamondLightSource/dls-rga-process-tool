@@ -1,0 +1,34 @@
+Info  OK
+  SerialNumber           MKS104-J0123245
+  Name                   "Oven 2 RGA"
+  State                  Ready
+  UserApplication        N/A
+  UserVersion            N/A
+  UserAddress            N/A
+  ProductID              104     "MicroVision 2 (MKS104-)"
+  RFConfiguration        0       Standard
+  DetectorType           1       "Dual Faraday and multiplier"
+  SEMSupply              1500    ""
+  ExternalHardware       0       "No external hardware"
+  TotalPressureGauge     0       "NONE FITTED"
+  FilamentType           2       Tungsten
+  ControlUnitUse         4       "Standard RGA"
+  SensorType             1       "Standard Open Source"
+  InletType              1       None
+  Version                2.01.1910592475
+  NumEGains              1
+  NumDigitalPorts        2
+  NumAnalogInputs        5
+  NumAnalogOutputs       2
+  NumSourceSettings      6
+  NumInlets              1
+  MaxMass                200
+  ActiveFilament         1
+  FullScaleADCAmps       2.000e-007
+  FullScaleADCCount      21
+  PeakResolution         64
+  ConfigurableIonSource  Yes
+  RolloverCompensation   No
+  InterpolatedTuning     Yes
+
+

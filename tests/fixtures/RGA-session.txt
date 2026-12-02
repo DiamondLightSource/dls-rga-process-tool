@@ -1,0 +1,18 @@
+[connect]
+b'MKSRGA  Single\r\n  Protocol_Revision 1.8\r\n  Min_Compatibility 1.2\r\n\r\n\r\r'
+> Sensors
+b'Sensors OK\r\n  State  SerialNumber   Name\r\n  Ready  MKS104-J0123245 "Oven 2 RGA"\r\n\r\n\r\r'
+> Info
+b'Info  OK\r\n  SerialNumber           MKS104-J0123245\r\n  Name                   "Oven 2 RGA"\r\n  State                  Ready\r\n  UserApplication        N/A\r\n  UserVersion            N/A\r\n  UserAddress            N/A\r\n  ProductID              104     "MicroVision 2 (MKS104-)"\r\n  RFConfiguration        0       Standard\r\n  DetectorType           1       "Dual Faraday and multiplier"\r\n  SEMSupply              1500    ""\r\n  ExternalHardware       0       "No external hardware"\r\n  TotalPressureGauge     0       "NONE FITTED"\r\n  FilamentType           2       Tungsten\r\n  ControlUnitUse         4       "Standard RGA"\r\n  SensorType             1       "Standard Open Source"\r\n  InletType              1       None\r\n  Version                2.01.1910592475\r\n  NumEGains              1\r\n  NumDigitalPorts        2\r\n  NumAnalogInputs        5\r\n  NumAnalogOutputs       2\r\n  NumSourceSettings      6\r\n  NumInlets              1\r\n  MaxMass                200\r\n  ActiveFilament         1\r\n  FullScaleADCAmps       2.000e-007\r\n  FullScaleADCCount      21\r\n  PeakResolution         64\r\n  ConfigurableIonSource  Yes\r\n  RolloverCompensation   No\r\n  InterpolatedTuning     Yes\r\n\r\n\r\r'
+> SensorState
+b'SensorState OK\r\n  State Ready\r\n  UserApplication N/A\r\n  UserVersion N/A\r\n  UserAddress N/A\r\n\r\n\r\r'
+> FilamentInfo
+b'FilamentInfo  OK\r\n  SummaryState  OFF\r\n  ActiveFilament  1\r\n  ExternalTripEnable No\r\n  ExternalTripMode  Trip\r\n  EmissionTripEnable Yes\r\n  MaxOnTime 0\r\n  OnTimeRemaining 0\r\n  Trip  None\r\n  Drive Off\r\n  EmissionTripState Fail\r\n  ExternalTripState Fail\r\n  RVCTripState  OK\r\n  GaugeTripState  Fail\r\n\r\n\r\r'
+> MultiplierInfo
+b'MultiplierInfo  OK\r\n  InhibitWhenFilamentOff Yes\r\n  InhibitWhenRVCHeaterOn Yes\r\n  MultiplierOn  No\r\n  LockedByFilament  Yes\r\n  LockedByRVC No\r\n  LockedBySoftware  No\r\n  HardwareTripped No\r\n\r\n\r\r'
+> EGains
+b'EGains  OK\r\n  1\r\n\r\n\r\r'
+> SourceInfo 0
+b'SourceInfo  OK\r\n  SourceIndex         0\r\n  Name                "Standard Electron Energy"\r\n  ElectronEnergy      70.000\r\n  IonEnergy           5.500\r\n  ExtractVolts        -112.000\r\n  ElectronEmission    1.000\r\n  LowMassAlignment    32767\r\n  HighMassAlignment   32767\r\n  LowMassResolution   32767\r\n  HighMassResolution  32767\r\n  MaxRecommendedPressure 1.33333299309015e-002\r\n  NumFaradayEGains    1\r\n  NumMultEGains       1\r\n  PoleBias            0.000\r\n\r\n\r\r'
+> DetectorInfo 0
+b'DetectorInfo  OK\r\n  SourceIndex 0\r\n  Name  DefaultFactor DefaultVoltage Factor1 Voltage1 Factor2 Voltage2 CalDate1 CalDate2\r\n  Faraday 1.50000005305628e-006 0 1.96499991034216e-006 0 1.67200005307677e-006 0 2026-01-11_12:28:53 2026-01-11_12:35:45\r\n  Mult1 4.50000006821938e-005 -650 5.94400007685181e-005 -593.700012207031 5.94400007685181e-005 -593.700012207031 2026-01-11_12:44:33 2026-01-11_12:44:35\r\n  Mult2 4.49999992270023e-004 -750 6.00199971813709e-004 -703.099975585938 6.00199971813709e-004 -703.099975585938 2026-01-11_12:45:58 2026-01-11_12:45:59\r\n  Mult3 4.4999998062849e-003 -900 5.9480001218617e-003 -844.400024414063 5.9480001218617e-003 -844.400024414063 2026-01-11_12:47:13 2026-01-11_12:47:14\r\n\r\n\r\r'

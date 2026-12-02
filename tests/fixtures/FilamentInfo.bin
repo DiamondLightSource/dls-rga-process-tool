@@ -1,0 +1,16 @@
+FilamentInfo  OK
+  SummaryState  OFF
+  ActiveFilament  1
+  ExternalTripEnable No
+  ExternalTripMode  Trip
+  EmissionTripEnable Yes
+  MaxOnTime 0
+  OnTimeRemaining 0
+  Trip  None
+  Drive Off
+  EmissionTripState Fail
+  ExternalTripState Fail
+  RVCTripState  OK
+  GaugeTripState  Fail
+
+

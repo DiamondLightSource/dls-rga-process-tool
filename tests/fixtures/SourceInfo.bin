@@ -1,0 +1,17 @@
+SourceInfo  OK
+  SourceIndex         0
+  Name                "Standard Electron Energy"
+  ElectronEnergy      70.000
+  IonEnergy           5.500
+  ExtractVolts        -112.000
+  ElectronEmission    1.000
+  LowMassAlignment    32767
+  HighMassAlignment   32767
+  LowMassResolution   32767
+  HighMassResolution  32767
+  MaxRecommendedPressure 1.33333299309015e-002
+  NumFaradayEGains    1
+  NumMultEGains       1
+  PoleBias            0.000
+
+

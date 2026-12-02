@@ -9,15 +9,20 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
 ]
 description = "Tool for scanning RGAs"
-dependencies = [] # Add project dependencies here, e.g. ["click", "numpy"]
+dependencies = [
+    "numpy",
+    "pyqtgraph>=0.13.7",
+    # 6.10+ wheels need glibc 2.34; 6.9 is the last for RHEL 8 (glibc 2.28)
+    "pyside6-essentials>=6.9,<6.10",
+]
 dynamic = ["version"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.11"
+# <3.14: pyside6-essentials 6.9 (pinned for RHEL 8 glibc) has no 3.14 support
+requires-python = ">=3.11,<3.14"
 
 [dependency-groups]
 dev = [
@@ -50,6 +55,13 @@ version_file = "src/dls_rga_process_tool/_version.py"
 [tool.pyright]
 typeCheckingMode = "strict"
 reportMissingImports = false # Ignore missing stubs in imported modules
+# pyqtgraph is untyped, so its values are Unknown throughout
+reportMissingTypeStubs = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+reportUnknownParameterType = false
+reportUnknownLambdaType = false
 
 [tool.pytest.ini_options]
 # Run pytest with all our checkers, and don't spam us with massive tracebacks on error

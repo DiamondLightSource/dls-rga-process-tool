@@ -1,0 +1,19 @@
+#!/bin/bash
+# Run the RGA scan GUI from the newest wheel in dist/ (build with: uv build --wheel).
+# Safe for other users: nothing is written into this directory.
+# Extra arguments are passed through, e.g. ./run --demo
+set -e
+
+# 'module' is a shell function that non-interactive shells may not have
+if ! type module >/dev/null 2>&1; then
+    source /etc/profile.d/modules.sh
+fi
+module load uv
+
+here="$(dirname "$(readlink -f "$0")")"
+wheel="$(ls -t "$here"/dist/dls_rga_process_tool-*.whl 2>/dev/null | head -1)"
+if [ -z "$wheel" ]; then
+    echo "No wheel in $here/dist - ask the owner to run: uv build --wheel" >&2
+    exit 1
+fi
+exec uvx --from "$wheel" dls-rga-process-tool "$@"

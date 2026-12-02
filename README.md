@@ -5,30 +5,72 @@
 
 # dls_rga_process_tool
 
-Tool for scanning RGAs
-
-This is where you should write a short paragraph that describes what your module does,
-how it does it, and why people should use it.
+A Linux replacement for the Process Eye EasyView analogue scan. It talks
+directly to an MKS RGA (MicroVision 2 etc.) over the MKS ASCII protocol on
+TCP port 10014. You don't need Windows, an IOC or Process Eye.
 
 What            | Where
 :---:           | :---:
 Source          | <https://github.com/DiamondLightSource/dls-rga-process-tool>
 PyPI            | `pip install dls-rga-process-tool`
-Docker          | `docker run ghcr.io/diamondlightsource/dls-rga-process-tool:latest`
 Releases        | <https://github.com/DiamondLightSource/dls-rga-process-tool/releases>
 
-This is where you should put some images or code snippets that illustrate
-some relevant examples. If it is a library then you might put some
-introductory code here:
-
-```python
-from dls_rga_process_tool import __version__
-
-print(f"Hello dls_rga_process_tool {__version__}")
+```
+uvx dls-rga-process-tool            # GUI (device list seeded with Oven 2)
+uvx dls-rga-process-tool --demo     # GUI against a simulated RGA
+uvx dls-rga-process-tool scan 172.23.242.77 --info-only       # read-only check
+uvx dls-rga-process-tool scan 172.23.242.77 --first 1 --last 10 --out s.csv
 ```
 
-Or if it is a commandline tool then you might put some example commands here:
+From a checkout: `uv run dls-rga-process-tool [...]`. Add `--debug` to log
+every command sent.
 
-```
-python -m dls_rga_process_tool --version
-```
+## GUI workflow
+
+1. **Device**: filter the list by alias, serial or address. Use **Add
+   endpoint…** to add a device and **Refresh** to read its state with Sensors/Info
+   (read-only). **Connect** opens the device in *observation* mode. It does not
+   take control, and reconnecting never replays earlier commands.
+2. **Filament ON** asks you to confirm the vacuum permissive, then takes
+   control. It sends `FilamentControl On` and waits for the filament to report ON
+   (warm-up, trip and bad emission are shown). **Filament OFF** and **Release
+   control** undo this. Closing the window or pressing Disconnect stops the scan,
+   turns the filament off if this session turned it on, and releases control. If
+   any of these steps fails, the window says so and stays open.
+3. **Start** runs continuous analogue sweeps. The plot fills as data arrives,
+   with mass in AMU on the x axis and a log mbar axis. The heading shows the scan
+   number and whether the sweep is acquiring, complete or partial.
+4. Accuracy (0–8), detector (Faraday, Mult1–3), points per peak and eGain are
+   separate controls. The display scale (log/linear, auto/fixed) changes only the
+   plot, never the stored data.
+5. **Apply at next sweep** queues new settings for the next sweep boundary.
+   **Apply now** interrupts the current sweep, which is then marked partial.
+   Settings are saved per serial in `~/.config/dls-rga-process-tool/`.
+6. **Save CSV…** exports the selected completed sweep (or the latest completed
+   one) while acquisition continues. Partial sweeps are refused.
+
+CSV: UTF-8, one row per fractional-mass reading, columns `serial, scan_id,
+utc_start, first_mass_amu, last_mass_amu, accuracy_code, points_per_peak,
+detector, egain_index, mass_amu, partial_pressure_mbar, raw_reading_pa`. Floats
+are written with `repr` so the values round-trip exactly. Each file is written
+to a temporary file and then renamed into place.
+
+## Assumptions still to verify on hardware
+
+- **Units**: the wire value is taken as Pa and divided by 100 to give mbar,
+  as in the Diamond rgamv2 driver. The raw value is kept in `raw_reading_pa`.
+- **Completion**: a sweep is complete when the sample at
+  `last + 0.5 - 1/ppp` arrives *and* every point of the
+  `(last-first+1)*ppp` grid starting at `first - 0.5` is present exactly once.
+  Anything else is marked partial. A sweep also becomes partial if no data
+  arrives for 120 s.
+- The control, filament and scan exchanges are taken from the vendor manual
+  and the rgamv2 driver. Before this tool, only the read-only exchange had been
+  run against Oven 2.
+
+## Code layout
+
+`protocol` (framing and parsing), `transport` (TCP and replay), `session`
+(one worker thread per device), `model` (settings, sweeps and the sweep
+assembler), `export`, `store`, `probe`, `sim` (simulated MicroVision 2 used by
+`--demo` and the tests) and `gui`. The handoff material is in `Linux-scan-handoff/`.

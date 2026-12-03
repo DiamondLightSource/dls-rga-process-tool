@@ -22,7 +22,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 readme = "README.md"
 # <3.14: pyside6-essentials 6.9 (pinned for RHEL 8 glibc) has no 3.14 support
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.15,<3.16"
 
 [dependency-groups]
 dev = [

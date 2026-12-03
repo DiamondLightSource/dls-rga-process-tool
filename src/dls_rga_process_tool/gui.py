@@ -49,7 +49,7 @@ from .model import (
     wire_to_mbar,
 )
 from .probe import ProbeResult, probe
-from .session import DeviceSession, DeviceState
+from .session import DeviceSession, DeviceState, easyview_source, xtrip_text
 from .sim import SimulatedRga
 from .store import Device, Store
 from .transport import DEFAULT_PORT, TcpTransport, Transport
@@ -82,6 +82,7 @@ class MainWindow(QMainWindow):
         self.device: Device | None = None
         self.follow_latest = True
         self._shown: tuple[int, int] | None = None  # (sweep id, points drawn)
+        self._source_defaulted = False
         self.setWindowTitle("RGA analogue scan" + (" - SIMULATED" if demo else ""))
         self._build()
         self._fill_devices()
@@ -187,7 +188,11 @@ class MainWindow(QMainWindow):
         f.addRow("Points per peak", self.ppp)
         self.egain = QComboBox()
         self.egain.addItem("0")
-        f.addRow("eGain index", self.egain)
+        self.egain.setToolTip(
+            "Electronic gain index - what operators call sensitivity "
+            "(higher gain for lower pressure)"
+        )
+        f.addRow("eGain (sensitivity)", self.egain)
         self.source = QComboBox()
         self.source.addItem("0")
         self.source.setToolTip(
@@ -357,6 +362,7 @@ class MainWindow(QMainWindow):
         self._shown = None
         self.follow_latest = True
         self._load_settings(dev.serial)
+        self._source_defaulted = False
         self._log(f"connecting to {dev.alias} ({dev.endpoint})")
 
     def _disconnect(self) -> None:
@@ -397,12 +403,19 @@ class MainWindow(QMainWindow):
         if self.session is None:
             return
         if not self.demo:
+            fl = self.session.snapshot().filament
+            warn = (
+                "\n\nWARNING: the external trip (X-trip) is DISABLED on this "
+                "head, so a high-pressure interlock will NOT stop the filament."
+                if fl.get("ExternalTripEnable") == "No"
+                else ""
+            )
             r = QMessageBox.question(
                 self,
                 "Filament ON",
                 "Turning the filament on takes control of the RGA.\n\n"
                 "Confirm the vacuum permissive for this head is satisfied "
-                "(pressure low enough for emission).",
+                "(pressure low enough for emission)." + warn,
             )
             if r != QMessageBox.StandardButton.Yes:
                 return
@@ -506,7 +519,8 @@ class MainWindow(QMainWindow):
             fl = st.filament
             self.lbl_fil.setText(
                 f"#{fl.get('ActiveFilament', '?')}  {fl.get('SummaryState', '?')}  "
-                f"trip: {fl.get('Trip', '?')}  drive: {fl.get('Drive', '?')}"
+                f"trip: {fl.get('Trip', '?')}  drive: {fl.get('Drive', '?')}  "
+                f"X-trip: {xtrip_text(fl)}"
             )
             m = st.multiplier
             locks = [
@@ -532,11 +546,22 @@ class MainWindow(QMainWindow):
                     f"{st.pending.last_mass} {st.pending.detector_name}"
                 )
             self.lbl_settings.setText(txt)
-            if self.source.count() != st.num_sources:
+            labels = [
+                f"{i}: {st.source_names[i]}" if i < len(st.source_names) else str(i)
+                for i in range(st.num_sources)
+            ]
+            if [self.source.itemText(i) for i in range(self.source.count())] != labels:
                 keep = self.source.currentIndex()
                 self.source.clear()
-                self.source.addItems([str(i) for i in range(st.num_sources)])
-                self.source.setCurrentIndex(min(max(keep, 0), st.num_sources - 1))
+                self.source.addItems(labels)
+                self.source.setCurrentIndex(min(max(keep, 0), len(labels) - 1))
+            if st.source_names and not self._source_defaulted:
+                self._source_defaulted = True
+                ev = easyview_source(st.source_names)
+                saved = bool(st.serial) and self.store.has_settings(st.serial)
+                if ev is not None and (self.demo or not saved):
+                    self.source.setCurrentIndex(ev)
+                    self._log(f"using source settings {ev} (EasyView, as Process Eye)")
             if self.egain.count() != st.num_egains:
                 self.egain.clear()
                 self.egain.addItems([str(i) for i in range(st.num_egains)])

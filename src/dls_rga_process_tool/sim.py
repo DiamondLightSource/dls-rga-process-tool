@@ -332,13 +332,15 @@ class SimulatedRga:
     def _cmd_SourceInfo(self, n: str = "0") -> bytes:  # noqa: N802
         if not n.isdigit() or int(n) > 5:
             return error("SourceInfo", 9, "Invalid source index")
-        # only set 0 was captured from Oven 2; other sets are made up
+        # set 0 is the Oven 2 capture; the others mimic `sources` on Oven 2
+        names = ["Standard Electron Energy", "Low Electron Energy"]
+        names += ["User defined"] * 3 + ["EasyView"]
         text = SOURCE_INFO.replace(
             b"SourceIndex         0", f"SourceIndex         {n}".encode()
-        )
+        ).replace(b"Standard Electron Energy", names[int(n)].encode())
         if n != "0":
             text = text.replace(
-                b"ElectronEmission    1.000", b"ElectronEmission    2.000"
+                b"PoleBias            0.000", b"PoleBias            1.000"
             )
         return text
 

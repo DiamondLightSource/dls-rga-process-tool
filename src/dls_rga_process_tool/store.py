@@ -84,6 +84,10 @@ class Store:
                 pass
         return OVEN2_SETTINGS if serial == SEED[0].serial else ScanSettings()
 
+    def has_settings(self, serial: str) -> bool:
+        data = self._load("settings.json") or {}
+        return serial in data
+
     def save_settings(self, serial: str, s: ScanSettings) -> None:
         data = self._load("settings.json") or {}
         data[serial] = s.to_dict()

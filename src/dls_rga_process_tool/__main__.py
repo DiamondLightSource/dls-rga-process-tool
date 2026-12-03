@@ -7,6 +7,7 @@ import sys
 import time
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from . import __version__
 
@@ -17,7 +18,7 @@ def _scan(o: Namespace) -> int:
     """Headless: filament on, one complete sweep, CSV, then safe shutdown."""
     from .export import write_csv
     from .model import ScanSettings
-    from .session import DeviceSession, completed
+    from .session import DeviceSession, completed, easyview_source
     from .sim import SimulatedRga
     from .transport import TcpTransport, Transport
 
@@ -43,7 +44,7 @@ def _scan(o: Namespace) -> int:
         points_per_peak=o.ppp,
         detector=o.detector,
         egain=0,
-        source=o.source,
+        source=o.source if o.source is not None else 0,
     )
     settings.validate()
     s = DeviceSession(once, f"{host}:{port}", o.serial)
@@ -66,6 +67,18 @@ def _scan(o: Namespace) -> int:
         print(
             f"{st.serial} {st.name} {st.greeting} state={st.sensor_state} "
             f"owner={st.owner or '-'} filament={st.filament.get('SummaryState')}"
+        )
+        if o.source is None:
+            ev = easyview_source(st.source_names)
+            settings = replace(settings, source=ev if ev is not None else 0)
+        print(
+            f"source settings {settings.source}"
+            + (
+                f" ({st.source_names[settings.source]})"
+                if settings.source < len(st.source_names)
+                else ""
+            )
+            + f"; X-trip {st.filament.get('ExternalTripEnable', '?')}"
         )
         if o.info_only:
             return 0
@@ -166,8 +179,9 @@ def main(args: Sequence[str] | None = None) -> None:
     p.add_argument(
         "--source",
         type=int,
-        default=0,
-        help="ion source settings index (default 0; Process Eye uses 5 on Oven 2)",
+        default=None,
+        help="ion source settings index (default: the RGA's EasyView set, as "
+        "Process Eye; 0 if it has none)",
     )
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--out", default="rga-scan.csv")

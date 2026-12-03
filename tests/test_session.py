@@ -209,3 +209,24 @@ def test_read_sources_and_source_option(tmp_path: Path) -> None:
     write_csv(sw, tmp_path / "s.csv")
     assert read_csv(tmp_path / "s.csv")[0]["source_index"] == "5"
     s.close()
+
+
+def test_easyview_source_found_at_connect() -> None:
+    from dls_rga_process_tool.session import easyview_source
+
+    s = make(SimulatedRga())
+    names = s.snapshot().source_names
+    assert len(names) == 6 and names[5] == "EasyView"
+    assert easyview_source(names) == 5
+    assert easyview_source(["Standard Electron Energy"]) is None
+    s.close()
+
+
+def test_xtrip_text() -> None:
+    from dls_rga_process_tool.session import xtrip_text
+
+    assert xtrip_text({"ExternalTripEnable": "No"}) == "DISABLED"
+    assert xtrip_text({}) == "?"
+    assert "enabled" in xtrip_text(
+        {"ExternalTripEnable": "Yes", "ExternalTripMode": "Trip"}
+    )

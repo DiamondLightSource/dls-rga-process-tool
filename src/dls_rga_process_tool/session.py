@@ -82,6 +82,7 @@ class DeviceState:
     detectors: list[str] = field(default_factory=lambda: [])
     num_egains: int = 1
     num_sources: int = 1
+    source_names: list[str] = field(default_factory=lambda: [])
     scanning: bool = False
     applied: ScanSettings | None = None
     pending: ScanSettings | None = None
@@ -154,6 +155,7 @@ class DeviceSession:
                 filament=dict(self._state.filament),
                 multiplier=dict(self._state.multiplier),
                 detectors=list(self._state.detectors),
+                source_names=list(self._state.source_names),
             )
 
     def sweeps(self) -> list[Sweep]:
@@ -377,8 +379,18 @@ class DeviceSession:
         self._asm.simulated = t.simulated
         self._set(serial=serial)
         self._read_all()
+        self._read_source_names()
         self._set(busy="")
         self._emit("log", f"connected to {serial} (observing)")
+
+    def _read_source_names(self) -> None:
+        names: list[str] = []
+        try:
+            for i in range(self._state.num_sources):
+                names.append(self._request("SourceInfo", i).fields().get("Name", ""))
+        except CommandError as e:
+            self._emit("log", f"SourceInfo unavailable: {e}")
+        self._set(source_names=names)
 
     def _read_all(self) -> None:
         info = self._request("Info").fields()
@@ -688,3 +700,22 @@ def _version() -> str:
 
 def completed(sweeps: list[Sweep]) -> list[Sweep]:
     return [s for s in sweeps if s.state is SweepState.COMPLETE]
+
+
+def easyview_source(names: list[str]) -> int | None:
+    """Index of the factory "EasyView" source settings set, if the RGA has one."""
+    for i, n in enumerate(names):
+        if n.strip().lower() == "easyview":
+            return i
+    return None
+
+
+def xtrip_text(fl: dict[str, str]) -> str:
+    """External trip (X-trip) interlock state from FilamentInfo."""
+    enable = fl.get("ExternalTripEnable")
+    if enable is None:
+        return "?"
+    if enable != "Yes":
+        return "DISABLED"
+    mode, state = fl.get("ExternalTripMode", "?"), fl.get("ExternalTripState", "?")
+    return f"enabled ({mode}, {state})"

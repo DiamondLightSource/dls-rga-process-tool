@@ -32,8 +32,9 @@ every command sent.
    endpoint…** to add a device and **Refresh** to read its state with Sensors/Info
    (read-only). **Connect** opens the device in *observation* mode. It does not
    take control, and reconnecting never replays earlier commands.
-2. **Filament ON** asks you to confirm the vacuum permissive, then takes
-   control. It sends `FilamentControl On` and waits for the filament to report ON
+2. **Filament ON** asks you to confirm the vacuum permissive and warns if the
+   RGA's external trip (X-trip) interlock is disabled. The X-trip state is shown
+   next to the filament state. It then takes control, sends `FilamentControl On` and waits for the filament to report ON
    (warm-up, trip and bad emission are shown). **Filament OFF** and **Release
    control** undo this. Closing the window or pressing Disconnect stops the scan,
    turns the filament off if this session turned it on, and releases control. If
@@ -41,9 +42,10 @@ every command sent.
 3. **Start** runs continuous analogue sweeps. The plot fills as data arrives,
    with mass in AMU on the x axis and a log mbar axis. The heading shows the scan
    number and whether the sweep is acquiring, complete or partial.
-4. Accuracy (0–8), detector (Faraday, Mult1–3), points per peak, eGain and ion
-   source settings set are separate controls. Process Eye uses source set 5 on
-   Oven 2, so that is the Oven 2 default. The display scale (log/linear, auto/fixed) changes only the
+4. Accuracy (0–8), detector (Faraday, Mult1–3), points per peak, eGain (what
+   operators call sensitivity) and ion source settings set are separate
+   controls. The source set defaults to the RGA's factory "EasyView" set, as
+   Process Eye uses, unless you have saved settings for that serial. The display scale (log/linear, auto/fixed) changes only the
    plot, never the stored data.
 5. **Apply at next sweep** queues new settings for the next sweep boundary.
    **Apply now** interrupts the current sweep, which is then marked partial.

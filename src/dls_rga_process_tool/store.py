@@ -12,8 +12,15 @@ from .model import ScanSettings
 from .transport import DEFAULT_PORT
 
 # Oven 2's saved EasyView analogue profile (easyview.cfg.xml, MKS104-J0123245)
+# Process Eye uses source settings 5 for Oven 2 (easyview.cfg.xml sourceindex="5")
 OVEN2_SETTINGS = ScanSettings(
-    first_mass=1, last_mass=100, accuracy=5, points_per_peak=32, egain=0, detector=3
+    first_mass=1,
+    last_mass=100,
+    accuracy=5,
+    points_per_peak=32,
+    egain=0,
+    source=5,
+    detector=3,
 )
 
 

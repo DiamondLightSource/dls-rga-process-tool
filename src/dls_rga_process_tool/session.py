@@ -81,6 +81,7 @@ class DeviceState:
     multiplier: dict[str, str] = field(default_factory=lambda: {})
     detectors: list[str] = field(default_factory=lambda: [])
     num_egains: int = 1
+    num_sources: int = 1
     scanning: bool = False
     applied: ScanSettings | None = None
     pending: ScanSettings | None = None
@@ -397,6 +398,7 @@ class DeviceSession:
             owner=owner,
             max_mass=int(info.get("MaxMass", "200")),
             num_egains=int(info.get("NumEGains", "1")),
+            num_sources=int(info.get("NumSourceSettings", "1")),
         )
         self._read_filament()
         self._read_multiplier()
@@ -570,6 +572,11 @@ class DeviceSession:
             raise SessionError(
                 f"eGain index {s.egain} not available "
                 f"({self._state.num_egains} reported)"
+            )
+        if s.source >= self._state.num_sources:
+            raise SessionError(
+                f"source settings {s.source} not available "
+                f"({self._state.num_sources} reported)"
             )
         if s.detector >= max(1, len(self._state.detectors)):
             raise SessionError(f"detector {s.detector_name} not fitted")

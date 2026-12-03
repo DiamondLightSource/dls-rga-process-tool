@@ -94,7 +94,7 @@ SOURCE_INFO = frame(
   PoleBias            0.000"""
 )
 
-# (mass, partial pressure in Pa) for a baked UHV system
+# (mass, partial pressure as sent on the wire) for a baked UHV system
 PEAKS = [
     (1, 3e-10),
     (2, 4e-8),
@@ -329,11 +329,23 @@ class SimulatedRga:
     def _cmd_EGains(self) -> bytes:  # noqa: N802
         return frame("EGains  OK\n  1")
 
-    def _cmd_SourceInfo(self, *_: str) -> bytes:  # noqa: N802
-        return SOURCE_INFO
+    def _cmd_SourceInfo(self, n: str = "0") -> bytes:  # noqa: N802
+        if not n.isdigit() or int(n) > 5:
+            return error("SourceInfo", 9, "Invalid source index")
+        # only set 0 was captured from Oven 2; other sets are made up
+        text = SOURCE_INFO.replace(
+            b"SourceIndex         0", f"SourceIndex         {n}".encode()
+        )
+        if n != "0":
+            text = text.replace(
+                b"ElectronEmission    1.000", b"ElectronEmission    2.000"
+            )
+        return text
 
-    def _cmd_DetectorInfo(self, *_: str) -> bytes:  # noqa: N802
-        return DETECTOR_INFO
+    def _cmd_DetectorInfo(self, n: str = "0") -> bytes:  # noqa: N802
+        if not n.isdigit() or int(n) > 5:
+            return error("DetectorInfo", 9, "Invalid source index")
+        return DETECTOR_INFO.replace(b"SourceIndex 0", f"SourceIndex {n}".encode())
 
     def _cmd_Control(self, *_: str) -> bytes:  # noqa: N802
         if self.owner not in (None, "me"):

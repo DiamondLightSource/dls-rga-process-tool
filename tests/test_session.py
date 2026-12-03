@@ -80,8 +80,8 @@ def test_full_workflow_two_scans_and_export(tmp_path: Path) -> None:
     assert write_csv(a, out) == 320
     rows = read_csv(out)
     assert {r["scan_id"] for r in rows} == {"1"}
-    assert [float(r["raw_reading_pa"]) for r in rows] == a.raw
-    assert float(rows[5]["partial_pressure_mbar"]) == a.raw[5] / 100
+    assert [float(r["raw_reading"]) for r in rows] == a.raw
+    assert float(rows[5]["partial_pressure_mbar"]) == a.raw[5]  # wire value is mbar
     assert rows[0]["detector"] == "Mult3"
 
     s.close()
@@ -184,3 +184,28 @@ def test_probe() -> None:
     assert r.available and r.serial == "MKS104-J0123245" and r.max_mass == 200
     (r,) = probe(SimulatedRga(busy_owner="PE"), "sim")
     assert r.state == "InUse" and "PE" in r.owner
+
+
+def test_read_sources_and_source_option(tmp_path: Path) -> None:
+    from dls_rga_process_tool.probe import read_sources
+
+    sets = read_sources(SimulatedRga())
+    assert [s.index for s in sets] == list(range(6))
+    assert sets[5].fields["SourceIndex"] == "5"
+    assert [d.name for d in sets[5].detectors] == ["Faraday", "Mult1", "Mult2", "Mult3"]
+
+    sim = SimulatedRga(points_per_second=50000, warmup_s=0.1)
+    s = make(sim)
+    s.submit("filament_on")
+    s.submit("start", ScanSettings(1, 2, source=6))
+    wait(lambda: idle(s))
+    assert "source settings 6 not available" in s.snapshot().last_error
+    s.submit("start", ScanSettings(1, 2, source=5, detector=0))
+    wait(lambda: any(x.complete for x in s.sweeps()))
+    assert any(
+        c.startswith("AddAnalog") and c.endswith(" 1 2 32 5 0 5 0") for c in sim.sent
+    )
+    sw = next(x for x in s.sweeps() if x.complete)
+    write_csv(sw, tmp_path / "s.csv")
+    assert read_csv(tmp_path / "s.csv")[0]["source_index"] == "5"
+    s.close()

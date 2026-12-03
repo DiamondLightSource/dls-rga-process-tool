@@ -8,7 +8,10 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
-PA_PER_MBAR = 100.0  # the wire value is taken as Pa (Diamond rgamv2 driver)
+# Wire value -> mbar. Process Eye stores the wire value unchanged (its noise
+# floor matches ours 1:1, scanExampleData/2) and is believed to display mbar,
+# so the factor is 1. Diamond's rgamv2 driver assumed Pa (factor 100).
+WIRE_PER_MBAR = 1.0
 
 DETECTORS = ["Faraday", "Mult1", "Mult2", "Mult3"]  # DetectorIndex 0..3
 ACCURACY_CODES = range(0, 9)
@@ -16,7 +19,7 @@ POINTS_PER_PEAK = (32, 16, 8, 4)
 
 
 def wire_to_mbar(value: float) -> float:
-    return value / PA_PER_MBAR
+    return value / WIRE_PER_MBAR
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ class ScanSettings:
             raise ValueError(f"accuracy must be 0-8, got {self.accuracy}")
         if self.points_per_peak not in POINTS_PER_PEAK:
             raise ValueError(f"points per peak must be one of {POINTS_PER_PEAK}")
+        if self.source < 0:
+            raise ValueError(f"source index must be >= 0, got {self.source}")
         if not 0 <= self.detector < len(DETECTORS):
             raise ValueError(f"detector index must be 0-3, got {self.detector}")
 
@@ -128,7 +133,7 @@ class Sweep:
         when = time.strftime("%H:%M:%S", time.localtime(self.utc_start))
         return (
             f"#{self.scan_id} {when} m{s.first_mass}-{s.last_mass} "
-            f"{s.detector_name} acc{s.accuracy} [{tag}]{sim}"
+            f"{s.detector_name} src{s.source} acc{s.accuracy} [{tag}]{sim}"
         )
 
     def finish(self) -> None:

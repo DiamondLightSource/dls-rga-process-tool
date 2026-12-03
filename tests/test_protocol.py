@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dls_rga_process_tool.model import ScanSettings, SweepAssembler, wire_to_mbar
+from dls_rga_process_tool.model import ScanSettings, SweepAssembler
 from dls_rga_process_tool.protocol import (
     FrameDecoder,
     encode_command,
@@ -139,6 +139,7 @@ def test_synthetic_scans(fixtures: Path, first: int, last: int, count: int) -> N
         for (m, p), sm, raw in zip(ref, sweep.masses, sweep.raw, strict=True):
             # the wire prints mass with %g: 6 significant figures
             assert abs(sm - m) <= 0.5 * 10 ** (math.floor(math.log10(m)) - 5) + 1e-12
-            assert wire_to_mbar(raw) == pytest.approx(p, rel=1e-8)
+            # the synthetic fixtures were generated assuming a Pa wire value
+            assert raw / 100 == pytest.approx(p, rel=1e-8)
         results.append((sweep.masses, sweep.raw))
     assert all(r == results[0] for r in results)

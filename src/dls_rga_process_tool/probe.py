@@ -5,7 +5,15 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from .protocol import FrameDecoder, Message, encode_command, parse_frame, parse_sensors
+from .protocol import (
+    DetectorProfile,
+    FrameDecoder,
+    Message,
+    encode_command,
+    parse_detector_info,
+    parse_frame,
+    parse_sensors,
+)
 from .transport import Transport
 
 
@@ -71,5 +79,39 @@ def probe(t: Transport, endpoint: str, timeout: float = 3.0) -> list[ProbeResult
         return out or [ProbeResult(endpoint, state="N/A", error="no sensors")]
     except (OSError, TimeoutError, ValueError) as e:
         return [ProbeResult(endpoint, error=f"{type(e).__name__}: {e}")]
+    finally:
+        t.close()
+
+
+@dataclass
+class SourceSet:
+    index: int
+    fields: dict[str, str]
+    detectors: list[DetectorProfile]
+
+
+def read_sources(t: Transport, timeout: float = 3.0) -> list[SourceSet]:
+    """Read every ion source settings set and its detector calibration.
+
+    Read-only (SourceInfo/DetectorInfo need no control). Raises on failure.
+    """
+    dec = FrameDecoder()
+    try:
+        t.connect(timeout)
+        _read(t, dec, "MKSRGA", timeout)
+        t.send(encode_command("Info"))
+        info = _read(t, dec, "Info", timeout).fields()
+        out: list[SourceSet] = []
+        for i in range(int(info.get("NumSourceSettings", "1") or 1)):
+            t.send(encode_command("SourceInfo", i))
+            src = _read(t, dec, "SourceInfo", timeout)
+            t.send(encode_command("DetectorInfo", i))
+            det = _read(t, dec, "DetectorInfo", timeout)
+            if not src.ok:
+                raise ValueError(src.error)
+            out.append(
+                SourceSet(i, src.fields(), parse_detector_info(det) if det.ok else [])
+            )
+        return out
     finally:
         t.close()

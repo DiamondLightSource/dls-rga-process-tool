@@ -40,7 +40,14 @@ from PySide6.QtWidgets import (
 )
 
 from .export import ExportError, default_name, write_csv
-from .model import DETECTORS, POINTS_PER_PEAK, ScanSettings, Sweep, SweepState
+from .model import (
+    DETECTORS,
+    POINTS_PER_PEAK,
+    ScanSettings,
+    Sweep,
+    SweepState,
+    wire_to_mbar,
+)
 from .probe import ProbeResult, probe
 from .session import DeviceSession, DeviceState
 from .sim import SimulatedRga
@@ -181,6 +188,12 @@ class MainWindow(QMainWindow):
         self.egain = QComboBox()
         self.egain.addItem("0")
         f.addRow("eGain index", self.egain)
+        self.source = QComboBox()
+        self.source.addItem("0")
+        self.source.setToolTip(
+            "Ion source settings set on the RGA (Process Eye uses 5 on Oven 2)"
+        )
+        f.addRow("Source settings", self.source)
         h = QHBoxLayout()
         self.btn_start = QPushButton("Start")
         self.btn_stop = QPushButton("Stop")
@@ -403,6 +416,7 @@ class MainWindow(QMainWindow):
                 accuracy=self.accuracy.currentIndex(),
                 points_per_peak=int(self.ppp.currentText()),
                 egain=self.egain.currentIndex(),
+                source=self.source.currentIndex(),
                 detector=self.detector.currentIndex(),
             )
             maxm = self.session.snapshot().max_mass if self.session else 200
@@ -422,6 +436,11 @@ class MainWindow(QMainWindow):
         self.detector.setCurrentIndex(s.detector)
         self.ppp.setCurrentText(str(s.points_per_peak))
         self.egain.setCurrentIndex(min(s.egain, self.egain.count() - 1))
+        if self.source.count() <= s.source:
+            self.source.addItems(
+                [str(i) for i in range(self.source.count(), s.source + 1)]
+            )
+        self.source.setCurrentIndex(s.source)
 
     def start_scan(self) -> None:
         if (s := self._settings()) is not None:
@@ -502,7 +521,8 @@ class MainWindow(QMainWindow):
             a = st.applied
             txt = (
                 f"{a.first_mass}-{a.last_mass} AMU, acc {a.accuracy}, "
-                f"{a.points_per_peak} ppp, {a.detector_name}, eGain {a.egain}"
+                f"{a.points_per_peak} ppp, {a.detector_name}, eGain {a.egain}, "
+                f"source {a.source}"
                 if a
                 else "-"
             )
@@ -512,6 +532,11 @@ class MainWindow(QMainWindow):
                     f"{st.pending.last_mass} {st.pending.detector_name}"
                 )
             self.lbl_settings.setText(txt)
+            if self.source.count() != st.num_sources:
+                keep = self.source.currentIndex()
+                self.source.clear()
+                self.source.addItems([str(i) for i in range(st.num_sources)])
+                self.source.setCurrentIndex(min(max(keep, 0), st.num_sources - 1))
             if self.egain.count() != st.num_egains:
                 self.egain.clear()
                 self.egain.addItems([str(i) for i in range(st.num_egains)])
@@ -588,7 +613,7 @@ class MainWindow(QMainWindow):
 
     def _draw(self, sweep: Sweep, masses: list[float], raw: list[float]) -> None:
         x = np.asarray(masses, dtype=float)
-        y = np.asarray(raw, dtype=float) / 100.0
+        y = np.asarray([wire_to_mbar(v) for v in raw], dtype=float)
         if self.ylog.isChecked():
             keep = y > 0  # log plotting floor: a rendering choice only
             x, y = x[keep], y[keep]

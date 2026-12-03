@@ -19,6 +19,7 @@ Releases        | <https://github.com/DiamondLightSource/dls-rga-process-tool/re
 uvx dls-rga-process-tool            # GUI (device list seeded with Oven 2)
 uvx dls-rga-process-tool --demo     # GUI against a simulated RGA
 uvx dls-rga-process-tool scan 172.23.242.77 --info-only       # read-only check
+uvx dls-rga-process-tool sources 172.23.242.77  # read-only: ion source sets + detector cals
 uvx dls-rga-process-tool scan 172.23.242.77 --first 1 --last 10 --out s.csv
 ```
 
@@ -40,8 +41,9 @@ every command sent.
 3. **Start** runs continuous analogue sweeps. The plot fills as data arrives,
    with mass in AMU on the x axis and a log mbar axis. The heading shows the scan
    number and whether the sweep is acquiring, complete or partial.
-4. Accuracy (0–8), detector (Faraday, Mult1–3), points per peak and eGain are
-   separate controls. The display scale (log/linear, auto/fixed) changes only the
+4. Accuracy (0–8), detector (Faraday, Mult1–3), points per peak, eGain and ion
+   source settings set are separate controls. Process Eye uses source set 5 on
+   Oven 2, so that is the Oven 2 default. The display scale (log/linear, auto/fixed) changes only the
    plot, never the stored data.
 5. **Apply at next sweep** queues new settings for the next sweep boundary.
    **Apply now** interrupts the current sweep, which is then marked partial.
@@ -51,22 +53,25 @@ every command sent.
 
 CSV: UTF-8, one row per fractional-mass reading, columns `serial, scan_id,
 utc_start, first_mass_amu, last_mass_amu, accuracy_code, points_per_peak,
-detector, egain_index, mass_amu, partial_pressure_mbar, raw_reading_pa`. Floats
+detector, egain_index, source_index, mass_amu, partial_pressure_mbar,
+raw_reading`. Floats
 are written with `repr` so the values round-trip exactly. Each file is written
 to a temporary file and then renamed into place.
 
-## Assumptions still to verify on hardware
+## Hardware status (Oven 2, MKS104-J0123245)
 
-- **Units**: the wire value is taken as Pa and divided by 100 to give mbar,
-  as in the Diamond rgamv2 driver. The raw value is kept in `raw_reading_pa`.
+- **Units**: the wire value is taken as mbar unchanged (`WIRE_PER_MBAR` in
+  `model.py`). Process Eye stores the same numbers (identical noise floor on
+  Oven 2) and is believed to display mbar; awaiting confirmation. Diamond's
+  rgamv2 driver assumed Pa. The unconverted value is kept in `raw_reading`.
 - **Completion**: a sweep is complete when the sample at
   `last + 0.5 - 1/ppp` arrives *and* every point of the
   `(last-first+1)*ppp` grid starting at `first - 0.5` is present exactly once.
   Anything else is marked partial. A sweep also becomes partial if no data
-  arrives for 120 s.
-- The control, filament and scan exchanges are taken from the vendor manual
-  and the rgamv2 driver. Before this tool, only the read-only exchange had been
-  run against Oven 2.
+  arrives for 120 s. Confirmed on Oven 2: 3200 points from 0.5 to 100.46875
+  AMU for 1-100 at 32 ppp, about 2 min 13 s per sweep at accuracy 5.
+- Control, filament on, continuous scanning and stop were run on Oven 2 on
+  2026-12-02 with no errors. Peaks fall on whole masses.
 
 ## Code layout
 

@@ -20,9 +20,10 @@ COLUMNS = [
     "points_per_peak",
     "detector",
     "egain_index",
+    "source_index",
     "mass_amu",
     "partial_pressure_mbar",
-    "raw_reading_pa",
+    "raw_reading",
 ]
 
 
@@ -65,6 +66,7 @@ def write_csv(sweep: Sweep, path: str | Path) -> int:
                 s.points_per_peak,
                 s.detector_name,
                 s.egain,
+                s.source,
             ]
             for m, v in zip(masses, raw, strict=True):
                 w.writerow([*fixed, repr(m), repr(wire_to_mbar(v)), repr(v)])

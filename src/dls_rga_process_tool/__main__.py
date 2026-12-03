@@ -43,6 +43,7 @@ def _scan(o: Namespace) -> int:
         points_per_peak=o.ppp,
         detector=o.detector,
         egain=0,
+        source=o.source,
     )
     settings.validate()
     s = DeviceSession(once, f"{host}:{port}", o.serial)
@@ -105,6 +106,40 @@ def _scan(o: Namespace) -> int:
     return rc
 
 
+def _sources(o: Namespace) -> int:
+    """Read-only dump of SourceInfo and DetectorInfo for every source set."""
+    from .probe import read_sources
+    from .sim import SimulatedRga
+    from .transport import TcpTransport, Transport
+
+    t: Transport = (
+        SimulatedRga() if o.host == "simulated" else TcpTransport(o.host, o.port)
+    )
+    try:
+        sets = read_sources(t)
+    except (OSError, TimeoutError, ValueError) as e:
+        print(f"failed: {type(e).__name__}: {e}")
+        return 1
+    keys = sorted({k for s in sets for k in s.fields} - {"SourceIndex"})
+    print(f"{'':24}" + "".join(f"{s.index:>14}" for s in sets))
+    for k in keys:
+        vals = [s.fields.get(k, "-") for s in sets]
+        flag = "  <- differs" if len(set(vals)) > 1 else ""
+        print(f"{k:24}" + "".join(f"{v[:13]:>14}" for v in vals) + flag)
+    names = [d.name for d in sets[0].detectors] if sets else []
+    for n in names:
+        for attr in ("factor", "voltage"):
+            vals = [
+                next(
+                    (f"{getattr(d, attr):.4g}" for d in s.detectors if d.name == n), "-"
+                )
+                for s in sets
+            ]
+            flag = "  <- differs" if len(set(vals)) > 1 else ""
+            print(f"{n + ' ' + attr:24}" + "".join(f"{v:>14}" for v in vals) + flag)
+    return 0
+
+
 def main(args: Sequence[str] | None = None) -> None:
     """Start the RGA scan GUI, or run a headless scan."""
     parser = ArgumentParser(description="Analogue scans on MKS RGAs (ASCII TCP)")
@@ -128,6 +163,12 @@ def main(args: Sequence[str] | None = None) -> None:
         default=0,
         help="0 Faraday, 1-3 multiplier settings (default 0)",
     )
+    p.add_argument(
+        "--source",
+        type=int,
+        default=0,
+        help="ion source settings index (default 0; Process Eye uses 5 on Oven 2)",
+    )
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--out", default="rga-scan.csv")
     p.add_argument(
@@ -135,6 +176,13 @@ def main(args: Sequence[str] | None = None) -> None:
         action="store_true",
         help="read-only: connect, print state, disconnect",
     )
+    p = sub.add_parser(
+        "sources",
+        help="read-only: print every ion source settings set and its detector "
+        "calibration",
+    )
+    p.add_argument("host", help="RGA address, or 'simulated'")
+    p.add_argument("--port", type=int, default=10014)
     opts = parser.parse_args(args)
     logging.basicConfig(
         level=logging.INFO if opts.debug else logging.WARNING,
@@ -143,6 +191,8 @@ def main(args: Sequence[str] | None = None) -> None:
 
     if opts.cmd == "scan":
         sys.exit(_scan(opts))
+    if opts.cmd == "sources":
+        sys.exit(_sources(opts))
 
     # Qt is imported here so --version/--help/scan work without a display
     from PySide6.QtWidgets import QApplication

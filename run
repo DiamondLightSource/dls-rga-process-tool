@@ -16,4 +16,5 @@ if [ -z "$wheel" ]; then
     echo "No wheel in $here/dist - ask the owner to run: uv build --wheel" >&2
     exit 1
 fi
-exec uvx --from "$wheel" dls-rga-process-tool "$@"
+# --refresh-package: rebuilt wheels can keep the same filename, so never reuse a cached copy
+exec uvx --refresh-package dls-rga-process-tool --from "$wheel" dls-rga-process-tool "$@"

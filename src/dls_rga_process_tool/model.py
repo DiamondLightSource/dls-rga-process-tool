@@ -8,10 +8,11 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
-# Wire value -> mbar. Process Eye stores the wire value unchanged (its noise
-# floor matches ours 1:1, scanExampleData/2) and is believed to display mbar,
-# so the factor is 1. Diamond's rgamv2 driver assumed Pa (factor 100).
-WIRE_PER_MBAR = 1.0
+# Wire value -> mbar. The RGA reports Pa: EasyView on Oven 2 displays (in mbar)
+# 1/100 of the value we read and Process Eye stores in its .SI-d file
+# (EasyViewPlotExample2.png vs scanExampleData/3). Diamond's rgamv2 driver
+# and the handoff fixtures also assume Pa.
+WIRE_PER_MBAR = 100.0
 
 DETECTORS = ["Faraday", "Mult1", "Mult2", "Mult3"]  # DetectorIndex 0..3
 ACCURACY_CODES = range(0, 9)

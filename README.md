@@ -62,10 +62,10 @@ to a temporary file and then renamed into place.
 
 ## Hardware status (Oven 2, MKS104-J0123245)
 
-- **Units**: the wire value is taken as mbar unchanged (`WIRE_PER_MBAR` in
-  `model.py`). Process Eye stores the same numbers (identical noise floor on
-  Oven 2) and is believed to display mbar; awaiting confirmation. Diamond's
-  rgamv2 driver assumed Pa. The unconverted value is kept in `raw_reading`.
+- **Units**: the RGA reports Pa, converted to mbar by dividing by 100
+  (`WIRE_PER_MBAR` in `model.py`). Checked on Oven 2: EasyView displays 1/100
+  of the value Process Eye stores in its file (and that we read), and Diamond's
+  rgamv2 driver also assumed Pa. The unconverted value is kept in `raw_reading`.
 - **Completion**: a sweep is complete when the sample at
   `last + 0.5 - 1/ppp` arrives *and* every point of the
   `(last-first+1)*ppp` grid starting at `first - 0.5` is present exactly once.

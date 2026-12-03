@@ -81,7 +81,7 @@ def test_full_workflow_two_scans_and_export(tmp_path: Path) -> None:
     rows = read_csv(out)
     assert {r["scan_id"] for r in rows} == {"1"}
     assert [float(r["raw_reading"]) for r in rows] == a.raw
-    assert float(rows[5]["partial_pressure_mbar"]) == a.raw[5]  # wire value is mbar
+    assert float(rows[5]["partial_pressure_mbar"]) == a.raw[5] / 100  # wire is Pa
     assert rows[0]["detector"] == "Mult3"
 
     s.close()

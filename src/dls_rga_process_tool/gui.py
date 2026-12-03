@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -48,6 +48,7 @@ from .model import (
     SweepState,
     wire_to_mbar,
 )
+from .plotscale import log_display_range, mass_tick_spacing
 from .probe import ProbeResult, probe
 from .session import DeviceSession, DeviceState, easyview_source, xtrip_text
 from .sim import SimulatedRga
@@ -65,6 +66,40 @@ def make_transport_factory(dev: Device) -> Callable[[], Transport]:
         sim = SimulatedRga(points_per_second=400.0, warmup_s=3.0)
         return lambda: sim
     return lambda: TcpTransport(dev.host, dev.port)
+
+
+SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+PEAK_BLUE = "#0000ff"
+
+
+class DecadeAxis(pg.AxisItem):
+    """Pressure axis in the EasyView style: one tick per decade, labelled 1x10^n.
+
+    Only whole decades get a tick, so the grid is one solid line per decade.
+    """
+
+    def tickValues(self, minVal, maxVal, size):  # type: ignore[override]  # noqa: N802, N803
+        if not self.logMode:
+            return super().tickValues(minVal, maxVal, size)
+        lo, hi = int(np.ceil(minVal)), int(np.floor(maxVal))
+        step = max(1, (hi - lo + 1) // 12 + 1)
+        return [(float(step), [float(v) for v in range(lo, hi + 1, step)])]
+
+    def tickStrings(self, values, scale, spacing):  # type: ignore[override]  # noqa: N802
+        if not self.logMode:
+            return super().tickStrings(values, scale, spacing)
+        return [f"1×10{str(round(v)).translate(SUPERSCRIPT)}" for v in values]
+
+
+class MassAxis(pg.AxisItem):
+    """Mass axis: labels every 1/2/5/10... AMU, whatever fits the width."""
+
+    def tickSpacing(self, minVal, maxVal, size):  # type: ignore[override]  # noqa: N802, N803
+        major, minor = mass_tick_spacing(maxVal - minVal, size)
+        return [(major, 0.0), (minor, 0.0)]
+
+    def tickStrings(self, values, scale, spacing):  # type: ignore[override]  # noqa: N802
+        return [f"{v:g}" for v in values]
 
 
 class MainWindow(QMainWindow):
@@ -89,16 +124,14 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(150)
-        self.resize(1400, 850)
+        self.resize(1800, 1050)
 
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        if self.demo:
-            banner = QLabel("SIMULATED DEVICE - demo data, not a real RGA")
-            banner.setStyleSheet("background:#ffd27f;font-weight:bold;padding:4px")
-            lv.addWidget(banner)
+        # controls go in three columns under the plot
+        c1, c2, c3 = QVBoxLayout(), QVBoxLayout(), QVBoxLayout()
+        banner = QLabel("SIMULATED DEVICE - demo data, not a real RGA")
+        banner.setStyleSheet("background:#ffd27f;font-weight:bold;padding:4px")
 
         # 1. device selection
         g = QGroupBox("1. Device")
@@ -118,7 +151,8 @@ class MainWindow(QMainWindow):
         self.dev_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
-        self.dev_table.setMaximumHeight(130)
+        self.dev_table.horizontalHeader().setStretchLastSection(True)
+        self.dev_table.setMinimumHeight(140)
         v.addWidget(self.dev_table)
         h = QHBoxLayout()
         for text, fn in [
@@ -131,7 +165,7 @@ class MainWindow(QMainWindow):
             b.clicked.connect(fn)
             h.addWidget(b)
         v.addLayout(h)
-        lv.addWidget(g)
+        c1.addWidget(g)
 
         # 2. head status and filament
         g = QGroupBox("2. Head, control and filament")
@@ -158,7 +192,8 @@ class MainWindow(QMainWindow):
         for b in (self.btn_fil_on, self.btn_fil_off, self.btn_release):
             h.addWidget(b)
         f.addRow(h)
-        lv.addWidget(g)
+        c1.addWidget(g)
+        c1.addStretch()
 
         # 3-5. scan settings
         g = QGroupBox("3-5. Analogue scan")
@@ -214,8 +249,12 @@ class MainWindow(QMainWindow):
         f.addRow(h)
         self.lbl_settings = QLabel("-")
         self.lbl_settings.setWordWrap(True)
+        # room for two wrapped lines so the form never clips the readback
+        self.lbl_settings.setMinimumHeight(
+            2 * self.lbl_settings.fontMetrics().lineSpacing() + 6
+        )
         f.addRow("Applied", self.lbl_settings)
-        lv.addWidget(g)
+        c2.addWidget(g)
 
         # display scale (presentation only)
         g = QGroupBox("Display scale (does not change stored data)")
@@ -234,29 +273,53 @@ class MainWindow(QMainWindow):
             w.toggled.connect(self._rescale)
         for s in (self.ymin, self.ymax):
             s.valueChanged.connect(self._rescale)
-        lv.addWidget(g)
+        c2.addWidget(g)
+        c2.addStretch()
 
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(2000)
-        lv.addWidget(self.log, 1)
+        c3.addWidget(self.log, 1)
 
-        # right: plot, sweep list, export
-        right = QWidget()
-        rv = QVBoxLayout(right)
+        # top: scan heading and plot
+        top = QWidget()
+        rv = QVBoxLayout(top)
+        rv.setContentsMargins(0, 0, 0, 0)
         self.lbl_scan = QLabel("No scan")
         self.lbl_scan.setStyleSheet("font-size:14pt;font-weight:bold")
-        rv.addWidget(self.lbl_scan)
-        self.plot = pg.PlotWidget()
-        self.plot.setLabel("bottom", "Mass", units="AMU")
-        self.plot.setLabel("left", "Partial pressure (mbar)")
-        self.plot.showGrid(x=True, y=True, alpha=0.3)
+        head = QHBoxLayout()
+        head.addWidget(self.lbl_scan, 1)
+        self.btn_full = QPushButton("Full screen (F11)")
+        self.btn_full.clicked.connect(self.toggle_full_screen)
+        head.addWidget(self.btn_full)
+        QShortcut(QKeySequence("F11"), self).activated.connect(self.toggle_full_screen)
+        rv.addLayout(head)
+        self.plot = pg.PlotWidget(
+            axisItems={"left": DecadeAxis("left"), "bottom": MassAxis("bottom")}
+        )
+        self.plot.setLabel("bottom", "Mass (AMU)")
+        self.plot.setLabel("left", "Pressure (mbar)")
         self.plot.setLogMode(x=False, y=True)
-        self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.curve = self.plot.plot(pen=pg.mkPen("#1f4e9e", width=1.5))
+        yaxis = self.plot.getAxis("left")
+        yaxis.enableAutoSIPrefix(False)
+        yaxis.setGrid(255)  # solid black line at each decade, none vertical
+        yaxis.setPen(pg.mkPen("k"))
+        self.plot.getAxis("bottom").setPen(pg.mkPen("k"))
+        # filled peaks from the bottom of the plot, as in EasyView
+        self.curve = self.plot.plot(
+            pen=pg.mkPen(PEAK_BLUE, width=1), brush=pg.mkBrush(PEAK_BLUE)
+        )
+        # scan position: a red arrowhead on the mass axis that follows the sweep
+        self.scan_marker = pg.ScatterPlotItem(
+            symbol="t1", size=14, pen=pg.mkPen("k"), brush=pg.mkBrush("#e00000")
+        )
+        self.scan_marker.setZValue(10)
+        self.plot.addItem(self.scan_marker)
         rv.addWidget(self.plot, 1)
+        self.plot.hideButtons()  # the stray "A" auto-range button
         h = QHBoxLayout()
         self.sweep_list = QListWidget()
-        self.sweep_list.setMaximumHeight(150)
+        self.sweep_list.setMinimumHeight(110)
+        self.sweep_list.setMaximumHeight(160)
         self.sweep_list.itemSelectionChanged.connect(self._sweep_selected)
         h.addWidget(self.sweep_list, 1)
         bv = QVBoxLayout()
@@ -268,14 +331,36 @@ class MainWindow(QMainWindow):
         bv.addWidget(self.btn_save)
         bv.addStretch()
         h.addLayout(bv)
-        rv.addLayout(h)
+        c3.insertLayout(0, h)  # sweep list above the event log
 
-        split = QSplitter()
-        split.addWidget(left)
-        split.addWidget(right)
-        split.setSizes([520, 880])
-        self.setCentralWidget(split)
+        cols = QWidget()
+        ch = QHBoxLayout(cols)
+        ch.setContentsMargins(0, 0, 0, 0)
+        ch.setSpacing(12)
+        for c, stretch in ((c1, 4), (c2, 3), (c3, 4)):
+            ch.addLayout(c, stretch)
+
+        # plot gets the full window width; controls sit underneath it
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(top)
+        split.addWidget(cols)
+        split.setStretchFactor(0, 1)
+        split.setSizes([560, 460])
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        if self.demo:
+            cv.addWidget(banner)
+        cv.addWidget(split, 1)
+        self.setCentralWidget(central)
         self._load_settings(None)
+
+    def toggle_full_screen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+            self.btn_full.setText("Full screen (F11)")
+        else:
+            self.showFullScreen()
+            self.btn_full.setText("Exit full screen (F11)")
 
     # ------------------------------------------------------------- devices
     def _fill_devices(self) -> None:
@@ -639,24 +724,39 @@ class MainWindow(QMainWindow):
     def _draw(self, sweep: Sweep, masses: list[float], raw: list[float]) -> None:
         x = np.asarray(masses, dtype=float)
         y = np.asarray([wire_to_mbar(v) for v in raw], dtype=float)
-        if self.ylog.isChecked():
-            keep = y > 0  # log plotting floor: a rendering choice only
-            x, y = x[keep], y[keep]
-        self.curve.setData(x, y)
         st = sweep.settings
-        self.plot.getViewBox().setXRange(st.grid_start, st.grid_end, padding=0.01)
-        self._rescale()
+        if self.ylog.isChecked():
+            lo, hi, cut = log_display_range(
+                y, None if self.yauto.isChecked() else self.ymin.value()
+            )
+            if not self.yauto.isChecked():
+                hi = self.ymax.value()
+            # below the noise threshold draws as nothing, leaving EasyView-style
+            # gaps between peaks (display only; the CSV keeps every reading)
+            y = np.where(y > cut, y, 10.0**lo)
+            self.curve.setData(x, y, fillLevel=lo)
+            self.plot.getViewBox().setYRange(lo, hi, padding=0)
+        else:
+            self.curve.setData(x, y, fillLevel=0.0)
+            if self.yauto.isChecked():
+                self.plot.enableAutoRange(axis="y")
+            else:
+                lo, hi = 10 ** self.ymin.value(), 10 ** self.ymax.value()
+                self.plot.getViewBox().setYRange(lo, hi, padding=0)
+        self.plot.getViewBox().setXRange(st.grid_start, st.grid_end, padding=0.005)
+        self._move_cursor(sweep, masses)
+
+    def _move_cursor(self, sweep: Sweep, masses: list[float]) -> None:
+        """Arrowhead at the last mass read while acquiring; hidden otherwise."""
+        if sweep.state is not SweepState.ACQUIRING or not masses:
+            self.scan_marker.setData([], [])
+            return
+        bottom = self.plot.getViewBox().viewRange()[1][0]
+        self.scan_marker.setData([masses[-1]], [bottom])
 
     def _rescale(self) -> None:
         self.plot.setLogMode(x=False, y=self.ylog.isChecked())
-        if self.yauto.isChecked():
-            self.plot.enableAutoRange(axis="y")
-        else:
-            lo, hi = self.ymin.value(), self.ymax.value()
-            if not self.ylog.isChecked():
-                lo, hi = 10**lo, 10**hi
-            self.plot.getViewBox().setYRange(lo, hi, padding=0)
-        self._shown = None
+        self._shown = None  # redrawn by the next poll
 
     # --------------------------------------------------------------- sweeps
     def _selected_sweep_id(self) -> int | None:

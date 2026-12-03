@@ -18,7 +18,14 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from .model import ScanSettings, Sweep, SweepAssembler, SweepState
+from .model import (
+    MeasurementSettings,
+    PeakJumpSettings,
+    Sweep,
+    SweepAssembler,
+    SweepState,
+    TrendPoint,
+)
 from .protocol import (
     FrameDecoder,
     Greeting,
@@ -119,8 +126,8 @@ class DeviceState:
     num_sources: int = 1
     source_names: list[str] = field(default_factory=lambda: [])
     scanning: bool = False
-    applied: ScanSettings | None = None
-    pending: ScanSettings | None = None
+    applied: MeasurementSettings | None = None
+    pending: MeasurementSettings | None = None
     busy: str = ""  # action in progress
     last_error: str = ""
     shutdown_result: str = ""
@@ -199,6 +206,11 @@ class DeviceSession:
     def sweeps(self) -> list[Sweep]:
         with self._lock:
             return list(self._asm.sweeps)
+
+    def trend(self, start: int = 0) -> list[TrendPoint]:
+        """Completed peak jump readings from index ``start`` on."""
+        with self._lock:
+            return self._asm.trend[start:]
 
     def current_points(self, sweep: Sweep) -> tuple[list[float], list[float]]:
         """Copies of a (possibly still filling) sweep's masses and raw values."""
@@ -629,7 +641,7 @@ class DeviceSession:
             self._request("MeasurementRemove", name)
             self._owned.pop()
 
-    def _check_detector(self, s: ScanSettings) -> None:
+    def _check_detector(self, s: MeasurementSettings) -> None:
         if s.detector == 0:
             return
         self._read_multiplier()
@@ -648,7 +660,7 @@ class DeviceSession:
                 "turn the filament on"
             )
 
-    def _build_and_start(self, s: ScanSettings) -> None:
+    def _build_and_start(self, s: MeasurementSettings) -> None:
         s.validate(self._state.max_mass)
         if s.egain >= self._state.num_egains:
             raise SessionError(
@@ -665,17 +677,13 @@ class DeviceSession:
         self._check_detector(s)
         self._remove_owned()
         name = self._new_name()
-        ack = self._request(*s.add_analog_args(name)).fields()
+        ack = self._request(*s.add_args(name)).fields()
         self._owned.append(name)
-        want = {
-            "StartMass": s.first_mass,
-            "EndMass": s.last_mass,
-            "PointsPerPeak": s.points_per_peak,
-            "Accuracy": s.accuracy,
-            "EGainIndex": s.egain,
-            "SourceIndex": s.source,
-            "DetectorIndex": s.detector,
-        }
+        if isinstance(s, PeakJumpSettings):
+            # AddPeakJump leaves the new measurement selected
+            for m in s.masses:
+                self._request("MeasurementAddMass", m)
+        want = s.ack_fields()
         bad = {
             k: (v, ack.get(k)) for k, v in want.items() if k in ack and str(v) != ack[k]
         }
@@ -687,13 +695,14 @@ class DeviceSession:
         self._last_data = time.monotonic()
         self._request("ScanStart", 1)
         self._enter(Phase.SCANNING, applied=s, pending=None)
-        self._emit(
-            "log",
-            f"scanning {s.first_mass}-{s.last_mass} amu, "
-            f"{s.detector_name}, accuracy {s.accuracy}",
+        what = (
+            f"peak jump on masses {', '.join(map(str, s.masses))}"
+            if isinstance(s, PeakJumpSettings)
+            else f"scanning {s.first_mass}-{s.last_mass} amu"
         )
+        self._emit("log", f"{what}, {s.detector_name}, accuracy {s.accuracy}")
 
-    def _do_start(self, settings: ScanSettings) -> None:
+    def _do_start(self, settings: MeasurementSettings) -> None:
         self._require_connected()
         if self._phase is Phase.SCANNING:
             self._do_apply(settings, False)
@@ -719,7 +728,7 @@ class DeviceSession:
         self._wait_for(lambda: False, 0.2)
         self._remove_owned()
 
-    def _do_apply(self, settings: ScanSettings, interrupt: bool) -> None:
+    def _do_apply(self, settings: MeasurementSettings, interrupt: bool) -> None:
         """Change settings. Applied at the next sweep boundary, or now."""
         settings.validate(self._state.max_mass)
         if self._phase is not Phase.SCANNING:

@@ -53,6 +53,29 @@ every command sent.
 6. **Save CSV…** exports the selected completed sweep (or the latest completed
    one) while acquisition continues. Partial sweeps are refused.
 
+## Modes
+
+The buttons above the plot pick the mode. The banner next to them is coloured
+for that mode (blue analogue, green trend, orange leak check) and says whether
+it is running, so you can tell what the RGA is doing from across the room. The
+mode cannot be changed while a measurement is running: Stop first.
+
+- **Analogue scan**: the full spectrum as above. Common gas peaks are labelled
+  (a guide only: 28 may be N₂ or CO) and hovering shows the mass and pressure
+  under the cursor. **Pin as reference** draws the selected (or latest
+  complete) sweep as a grey dashed line under the live one; **Load reference
+  CSV…** does the same with a sweep saved earlier by this tool.
+- **Trend**: a peak jump measurement (`AddPeakJump` + `MeasurementAddMass`) on
+  the listed whole masses, default 2, 18, 28, 32, 44, plotted against time.
+  Filter is PeakMax by default (max over the central ½ AMU). **Save trend
+  CSV…** writes one row per sweep: UTC time and mbar per mass.
+- **Leak check**: a fast peak jump on one mass (default 4, helium, accuracy 2)
+  with a large live reading, the last two minutes plotted, and the reading
+  turning red (with a beep) above the alarm threshold.
+
+Trend and leak check use the same peak jump commands. They are written from
+the MKS ASCII manual and the simulator, and have not yet been run on Oven 2.
+
 CSV: UTF-8, one row per fractional-mass reading, columns `serial, scan_id,
 utc_start, first_mass_amu, last_mass_amu, accuracy_code, points_per_peak,
 detector, egain_index, source_index, mass_amu, partial_pressure_mbar,
@@ -86,7 +109,8 @@ table define the lifecycle: disconnected, observing, controlling, scanning,
 closed), `model` (settings, sweeps and the sweep assembler), `replay`
 (sweeps rebuilt from a recording), `export`, `store`, `probe`, `sim`
 (simulated MicroVision 2 used by `--demo` and the tests), `plotscale`,
-`spectrum` (the plot widget), `scanform` (the settings form) and `gui`.
+`spectrum` (the plot widget, peak labels, cursor, reference), `trendview`
+(trend plot and leak-check view), `scanform` (the settings forms) and `gui`.
 
 ## Recording real traffic for tests
 

@@ -1,4 +1,4 @@
-"""Qt GUI: device list, filament/control, analogue scan, plot and CSV export."""
+"""Qt GUI: device list, filament/control, the three measurement modes, export."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -31,28 +32,39 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .export import ExportError, default_name, write_csv
+from .export import ExportError, default_name, read_csv, write_csv
 from .model import (
+    MeasurementSettings,
+    PeakJumpSettings,
     ScanSettings,
     Sweep,
     SweepState,
     wire_to_mbar,
 )
 from .probe import ProbeResult, probe
-from .scanform import ScanSettingsForm
+from .scanform import PeakJumpForm, ScanSettingsForm
 from .session import DeviceSession, DeviceState, easyview_source, xtrip_text
 from .sim import SimulatedRga
 from .spectrum import DisplayScale, SpectrumPlot
 from .store import Device, Store
 from .transport import DEFAULT_PORT, TcpTransport, Transport
+from .trendview import LeakView, TrendPlot
 
 SIM_HOST = "simulated"
+# mode key -> (button / banner name, banner colour). The colour is the whole
+# banner background, so the mode can be read from across the room.
+MODES = {
+    "analog": ("Analogue scan", "#1f4e9c"),
+    "trend": ("Trend", "#1b7a3a"),
+    "leak": ("Leak check", "#b84c00"),
+}
 STATE_COLOURS = {"Ready": "#c8f0c8", "InUse": "#ffe0a0", "offline": "#f0c0c0"}
 
 
@@ -79,6 +91,8 @@ class MainWindow(QMainWindow):
         self.follow_latest = True
         self._shown: tuple[int, int] | None = None  # (sweep id, points drawn)
         self._source_defaulted = False
+        self.mode = "analog"
+        self._trend_n = 0  # trend points already taken from the session
         self.setWindowTitle("RGA analogue scan" + (" - SIMULATED" if demo else ""))
         self._build()
         self._fill_devices()
@@ -156,10 +170,20 @@ class MainWindow(QMainWindow):
         c1.addWidget(g)
         c1.addStretch()
 
-        # 3-5. scan settings
-        g = QGroupBox("3-5. Analogue scan")
-        f = self.scan_form = ScanSettingsForm()
-        g.setLayout(f)
+        # 3-5. measurement settings, one form per mode
+        g = self.settings_box = QGroupBox()
+        gv = QVBoxLayout(g)
+        self.form_stack = QStackedWidget()
+        self.scan_form = ScanSettingsForm()
+        self.trend_form = PeakJumpForm(single=False)
+        self.leak_form = PeakJumpForm(single=True)
+        for form in (self.scan_form, self.trend_form, self.leak_form):
+            w = QWidget()
+            w.setLayout(form)
+            self.form_stack.addWidget(w)
+        gv.addWidget(self.form_stack)
+        f = QFormLayout()
+        gv.addLayout(f)
         h = QHBoxLayout()
         self.btn_start = QPushButton("Start")
         self.btn_stop = QPushButton("Stop")
@@ -193,7 +217,11 @@ class MainWindow(QMainWindow):
         self.ymax = QDoubleSpinBox(decimals=3, minimum=-15, maximum=5, value=-6)
         self.ymin.setPrefix("min 1e")
         self.ymax.setPrefix("max 1e")
-        for w in (self.ylog, self.yauto, self.ymin, self.ymax):
+        self.labels = QCheckBox("Peak labels")
+        self.labels.setChecked(True)
+        self.labels.setToolTip("Name common gas peaks (a guide, not an identification)")
+        self.labels.toggled.connect(self._toggle_labels)
+        for w in (self.ylog, self.yauto, self.ymin, self.ymax, self.labels):
             h.addWidget(w)
         for w in (self.ylog, self.yauto):
             w.toggled.connect(self._rescale)
@@ -210,6 +238,26 @@ class MainWindow(QMainWindow):
         top = QWidget()
         rv = QVBoxLayout(top)
         rv.setContentsMargins(0, 0, 0, 0)
+        modebar = QHBoxLayout()
+        self.mode_group = QButtonGroup(self)
+        self.mode_buttons: dict[str, QPushButton] = {}
+        for key, (name, colour) in MODES.items():
+            b = QPushButton(name)
+            b.setCheckable(True)
+            b.setMinimumHeight(34)
+            b.setStyleSheet(
+                "QPushButton{font-size:12pt;padding:4px 14px}"
+                f"QPushButton:checked{{background:{colour};color:white;"
+                "font-weight:bold}"
+            )
+            b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            self.mode_group.addButton(b)
+            self.mode_buttons[key] = b
+            modebar.addWidget(b)
+        self.banner = QLabel()
+        self.banner.setMinimumHeight(34)
+        modebar.addWidget(self.banner, 1)
+        rv.addLayout(modebar)
         self.lbl_scan = QLabel("No scan")
         self.lbl_scan.setStyleSheet("font-size:14pt;font-weight:bold")
         head = QHBoxLayout()
@@ -220,7 +268,26 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F11"), self).activated.connect(self.toggle_full_screen)
         rv.addLayout(head)
         self.plot = SpectrumPlot()
-        rv.addWidget(self.plot, 1)
+        self.trend_plot = TrendPlot()
+        trend_w = QWidget()
+        tv = QVBoxLayout(trend_w)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.addWidget(self.trend_plot, 1)
+        th = QHBoxLayout()
+        for text, fn in [
+            ("Clear trend", self._clear_trend),
+            ("Save trend CSV…", self.save_trend_csv),
+        ]:
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            th.addWidget(b)
+        th.addStretch()
+        tv.addLayout(th)
+        self.leak_view = LeakView()
+        self.view_stack = QStackedWidget()
+        for w in (self.plot, trend_w, self.leak_view):
+            self.view_stack.addWidget(w)
+        rv.addWidget(self.view_stack, 1)
         h = QHBoxLayout()
         self.sweep_list = QListWidget()
         self.sweep_list.setMinimumHeight(110)
@@ -232,8 +299,23 @@ class MainWindow(QMainWindow):
         self.btn_follow.clicked.connect(self._follow)
         self.btn_save = QPushButton("Save CSV…")
         self.btn_save.clicked.connect(self.save_csv)
-        bv.addWidget(self.btn_follow)
-        bv.addWidget(self.btn_save)
+        self.btn_pin = QPushButton("Pin as reference")
+        self.btn_pin.setToolTip(
+            "Draw the selected (or latest complete) sweep under the live one"
+        )
+        self.btn_pin.clicked.connect(self.pin_reference)
+        self.btn_load_ref = QPushButton("Load reference CSV…")
+        self.btn_load_ref.clicked.connect(self.load_reference)
+        self.btn_clear_ref = QPushButton("Clear reference")
+        self.btn_clear_ref.clicked.connect(self.clear_reference)
+        for b in (
+            self.btn_follow,
+            self.btn_save,
+            self.btn_pin,
+            self.btn_load_ref,
+            self.btn_clear_ref,
+        ):
+            bv.addWidget(b)
         bv.addStretch()
         h.addLayout(bv)
         c3.insertLayout(0, h)  # sweep list above the event log
@@ -258,6 +340,56 @@ class MainWindow(QMainWindow):
         cv.addWidget(split, 1)
         self.setCentralWidget(central)
         self._load_settings(None)
+        self.set_mode("analog")
+
+    # --------------------------------------------------------------- modes
+    def set_mode(self, mode: str) -> None:
+        """Switch measurement mode. Refused while a measurement is running."""
+        st = self.session.snapshot() if self.session else None
+        if st and st.scanning and mode != self.mode:
+            self._log("stop the measurement before changing mode")
+            mode = self.mode
+        elif mode != self.mode and mode in ("trend", "leak"):
+            form = self.trend_form if mode == "trend" else self.leak_form
+            try:
+                form.copy_common(self.scan_form.settings(10_000))
+            except ValueError:
+                pass
+        self.mode = mode
+        i = list(MODES).index(mode)
+        self.mode_buttons[mode].setChecked(True)
+        self.form_stack.setCurrentIndex(i)
+        self.view_stack.setCurrentIndex(i)
+        self.settings_box.setTitle(f"3-5. {MODES[mode][0]} settings")
+        self.sweep_list.setEnabled(mode == "analog")
+        for b in (self.btn_pin, self.btn_load_ref, self.btn_clear_ref, self.btn_save):
+            b.setEnabled(mode == "analog")
+        self._show_banner(st)
+
+    def _show_banner(self, st: DeviceState | None) -> None:
+        name, colour = MODES[self.mode]
+        if st is None or not st.connected:
+            status = "not connected"
+        elif st.scanning:
+            status = "● RUNNING"
+        elif st.filament.get("SummaryState") != "ON":
+            status = "filament off"
+        else:
+            status = "stopped"
+        detail = ""
+        a = st.applied if st else None
+        if st and st.scanning and isinstance(a, PeakJumpSettings):
+            detail = "   masses " + ", ".join(map(str, a.masses))
+        text = f"{name.upper()}  —  {status}{detail}"
+        if self.banner.text() != text:
+            self.banner.setText(text)
+            self.banner.setStyleSheet(
+                f"background:{colour};color:white;font-size:15pt;font-weight:bold;"
+                "padding:4px 12px;border-radius:4px"
+            )
+        locked = bool(st and st.scanning)
+        for k, b in self.mode_buttons.items():
+            b.setEnabled(not locked or k == self.mode)
 
     def toggle_full_screen(self) -> None:
         if self.isFullScreen():
@@ -349,6 +481,9 @@ class MainWindow(QMainWindow):
         )
         self.session.start()
         self.sweep_list.clear()
+        self._trend_n = 0
+        self._clear_trend()
+        self.leak_view.reset()
         self._shown = None
         self.follow_latest = True
         self._load_settings(dev.serial)
@@ -411,14 +546,24 @@ class MainWindow(QMainWindow):
                 return
         self._submit("filament_on", self.fil_num.value())
 
-    def _settings(self) -> ScanSettings | None:
+    def _settings(self) -> MeasurementSettings | None:
         maxm = self.session.snapshot().max_mass if self.session else 200
+        form = {
+            "analog": self.scan_form,
+            "trend": self.trend_form,
+            "leak": self.leak_form,
+        }[self.mode]
         try:
-            s = self.scan_form.settings(maxm)
+            s = form.settings(maxm)
         except ValueError as e:
             QMessageBox.warning(self, "Invalid settings", str(e))
             return None
-        if self.device and self.device.serial and not self.demo:
+        if (
+            isinstance(s, ScanSettings)
+            and self.device
+            and self.device.serial
+            and not self.demo
+        ):
             self.store.save_settings(self.device.serial, s)
         return s
 
@@ -428,6 +573,9 @@ class MainWindow(QMainWindow):
     def start_scan(self) -> None:
         if (s := self._settings()) is not None:
             self.follow_latest = True
+            if self.mode == "leak":
+                self.leak_view.reset()
+                self.leak_view.set_mass(s.first_mass)
             self._submit("start", s)
 
     def _apply(self, now: bool) -> None:
@@ -461,10 +609,13 @@ class MainWindow(QMainWindow):
             pass
         st = s.snapshot()
         self._show_state(st)
-        self._update_sweeps(s, dirty or st.scanning)
+        self._update_trend(s)
+        if self.mode == "analog":
+            self._update_sweeps(s, dirty or st.scanning)
 
     def _show_state(self, st: DeviceState | None) -> None:
         connected = bool(st and st.connected)
+        self._show_banner(st)
         if st is None:
             self.lbl_conn.setText("not connected")
             for lbl in (self.lbl_owner, self.lbl_fil, self.lbl_mult):
@@ -503,26 +654,35 @@ class MainWindow(QMainWindow):
                 + (f", locked ({', '.join(locks)})" if locks else "")
             )
             a = st.applied
-            txt = (
-                f"{a.first_mass}-{a.last_mass} AMU, acc {a.accuracy}, "
-                f"{a.points_per_peak} ppp, {a.detector_name}, eGain {a.egain}, "
-                f"source {a.source}"
-                if a
-                else "-"
-            )
+            if isinstance(a, PeakJumpSettings):
+                txt = (
+                    f"peak jump {', '.join(map(str, a.masses))} AMU, "
+                    f"acc {a.accuracy}, {a.filter_mode}, {a.detector_name}, "
+                    f"eGain {a.egain}, source {a.source}"
+                )
+            elif a:
+                txt = (
+                    f"{a.first_mass}-{a.last_mass} AMU, acc {a.accuracy}, "
+                    f"{a.points_per_peak} ppp, {a.detector_name}, eGain {a.egain}, "
+                    f"source {a.source}"
+                )
+            else:
+                txt = "-"
             if st.pending:
                 txt += (
                     f"  → pending next sweep: {st.pending.first_mass}-"
                     f"{st.pending.last_mass} {st.pending.detector_name}"
                 )
             self.lbl_settings.setText(txt)
-            self.scan_form.limit_to(st)
+            for form in (self.scan_form, self.trend_form, self.leak_form):
+                form.limit_to(st)
             if st.source_names and not self._source_defaulted:
                 self._source_defaulted = True
                 ev = easyview_source(st.source_names)
                 saved = bool(st.serial) and self.store.has_settings(st.serial)
                 if ev is not None and (self.demo or not saved):
-                    self.scan_form.source.setCurrentIndex(ev)
+                    for form in (self.scan_form, self.trend_form, self.leak_form):
+                        form.source.setCurrentIndex(ev)
                     self._log(f"using source settings {ev} (EasyView, as Process Eye)")
         busy = bool(st and st.busy)
         for b in (
@@ -574,6 +734,7 @@ class MainWindow(QMainWindow):
             )
         )
         masses, raw = s.current_points(sweep)
+        ref = self.plot.reference_label
         state = {
             SweepState.ACQUIRING: "ACQUIRING (partial)",
             SweepState.COMPLETE: "complete",
@@ -583,6 +744,7 @@ class MainWindow(QMainWindow):
             f"Scan {sweep.scan_id}: {state}  {len(masses)}/"
             f"{sweep.settings.expected_points} points"
             + ("   [SIMULATED]" if sweep.simulated else "")
+            + (f"   — grey dashed: {ref}" if ref else "")
         )
         key = (sweep.scan_id, len(masses))
         if key != self._shown:
@@ -606,6 +768,102 @@ class MainWindow(QMainWindow):
             fixed_min=self.ymin.value(),
             fixed_max=self.ymax.value(),
         )
+
+    def _update_trend(self, s: DeviceSession) -> None:
+        pts = s.trend(self._trend_n)
+        if not pts:
+            return
+        self._trend_n += len(pts)
+        if self.mode == "leak":
+            self.leak_view.set_mass(pts[-1].masses[0])
+            self.leak_view.add(pts)
+        else:
+            self.trend_plot.add(pts)
+        if self.mode != "analog":
+            last = time.strftime("%H:%M:%S", time.localtime(pts[-1].t))
+            n = len(self.trend_plot.points) if self.mode == "trend" else None
+            self.lbl_scan.setText(
+                f"last reading {last}" + (f"   ({n} readings)" if n else "")
+            )
+
+    def _clear_trend(self) -> None:
+        self.trend_plot.clear_data()
+
+    def save_trend_csv(self) -> None:
+        if not self.trend_plot.points:
+            QMessageBox.information(self, "Save trend", "No trend readings yet.")
+            return
+        serial = self.device.serial if self.device else "rga"
+        t = time.strftime("%Y%m%dT%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save trend as CSV",
+            str(Path.cwd() / f"{serial}_trend_{t}.csv"),
+            "CSV (*.csv)",
+        )
+        if not path:
+            return
+        try:
+            n = self.trend_plot.save_csv(path)
+        except OSError as e:
+            QMessageBox.critical(self, "Save trend failed", str(e))
+            return
+        self._log(f"saved {n} trend readings to {path}")
+
+    # ----------------------------------------------------------- reference
+    def pin_reference(self) -> None:
+        if self.session is None:
+            return
+        sid = self._selected_sweep_id()
+        sweeps = self.session.sweeps()
+        if sid is None:
+            done = [x for x in sweeps if x.complete]
+            sweep = done[-1] if done else None
+        else:
+            sweep = next((x for x in sweeps if x.scan_id == sid), None)
+        if sweep is None or not sweep.complete:
+            QMessageBox.information(
+                self, "Pin reference", "Pick a completed sweep to pin."
+            )
+            return
+        when = time.strftime("%H:%M:%S", time.localtime(sweep.utc_start))
+        self.plot.set_reference(
+            list(sweep.masses), sweep.mbar, f"reference #{sweep.scan_id} {when}"
+        )
+        self._log(f"pinned sweep #{sweep.scan_id} as reference")
+        self._shown = None
+
+    def load_reference(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load reference sweep", str(Path.cwd()), "CSV (*.csv)"
+        )
+        if not path:
+            return
+        try:
+            rows = read_csv(path)
+            masses = [float(r["mass_amu"]) for r in rows]
+            mbar = [float(r["partial_pressure_mbar"]) for r in rows]
+        except (OSError, KeyError, ValueError) as e:
+            QMessageBox.critical(
+                self,
+                "Load reference failed",
+                f"{e}\n\nExpected a sweep CSV saved by this tool.",
+            )
+            return
+        if not masses:
+            QMessageBox.warning(self, "Load reference", "The file has no readings.")
+            return
+        self.plot.set_reference(masses, mbar, f"reference {Path(path).name}")
+        self._log(f"loaded reference {path} ({len(masses)} readings)")
+        self._shown = None
+
+    def clear_reference(self) -> None:
+        self.plot.set_reference(None, None)
+        self._shown = None
+
+    def _toggle_labels(self, on: bool) -> None:
+        self.plot.show_labels = on
+        self._shown = None
 
     def _rescale(self) -> None:
         self._shown = None  # redrawn by the next poll

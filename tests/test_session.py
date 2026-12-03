@@ -230,3 +230,37 @@ def test_xtrip_text() -> None:
     assert "enabled" in xtrip_text(
         {"ExternalTripEnable": "Yes", "ExternalTripMode": "Trip"}
     )
+
+
+def test_peak_jump_trend_and_leak() -> None:
+    from dls_rga_process_tool.model import PeakJumpSettings
+
+    sim = SimulatedRga(points_per_second=20000, warmup_s=0.2)
+    s = make(sim)
+    s.submit("filament_on", 1)
+    wait(lambda: idle(s))
+    jump = PeakJumpSettings(masses=(44, 2, 18, 28), detector=0)
+    s.submit("start", jump)
+    wait(lambda: len(s.trend()) >= 3)
+    assert any(c.startswith("AddPeakJump") for c in sim.sent)
+    assert [c for c in sim.sent if c.startswith("MeasurementAddMass")][:4] == [
+        "MeasurementAddMass 2",
+        "MeasurementAddMass 18",
+        "MeasurementAddMass 28",
+        "MeasurementAddMass 44",
+    ]
+    p = s.trend()[0]
+    assert p.masses == (2, 18, 28, 44)
+    assert p.mbar[3] == pytest.approx(1.5e-9 / 100, rel=0.2)
+    assert s.sweeps() == []  # peak jump sweeps go to the trend, not the list
+    n = len(s.trend())
+    assert s.trend(n) == []
+
+    # leak check: one mass, apply at next sweep switches measurement
+    sim.leak = 1e-6
+    s.submit("apply", PeakJumpSettings(masses=(4,), detector=0), False)
+    wait(lambda: any(t.masses == (4,) for t in s.trend()))
+    last = s.trend()[-1]
+    assert last.masses == (4,) and last.mbar[0] > 1e-9
+    s.close()
+    assert sim.owner is None and sim.filament == "OFF"

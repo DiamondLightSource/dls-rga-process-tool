@@ -6,7 +6,7 @@ import math
 import time
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Protocol
 
 # Wire value -> mbar. The RGA reports Pa: EasyView on Oven 2 displays (in mbar)
 # 1/100 of the value we read and Process Eye stores in its .SI-d file
@@ -70,6 +70,23 @@ class ScanSettings:
     def grid_index(self, mass: float) -> int:
         return round((mass - self.grid_start) * self.points_per_peak)
 
+    def is_last(self, mass: float) -> bool:
+        return mass >= self.grid_end - 0.5 / self.points_per_peak
+
+    def add_args(self, name: str) -> list[str | int]:
+        return self.add_analog_args(name)
+
+    def ack_fields(self) -> dict[str, int | str]:
+        return {
+            "StartMass": self.first_mass,
+            "EndMass": self.last_mass,
+            "PointsPerPeak": self.points_per_peak,
+            "Accuracy": self.accuracy,
+            "EGainIndex": self.egain,
+            "SourceIndex": self.source,
+            "DetectorIndex": self.detector,
+        }
+
     def add_analog_args(self, name: str) -> list[str | int]:
         return [
             "AddAnalog",
@@ -92,6 +109,142 @@ class ScanSettings:
         return cls(**known)
 
 
+FILTER_MODES = ("PeakCenter", "PeakMax", "PeakAverage")
+TREND_DEFAULT_MASSES = (2, 18, 28, 32, 44)
+LEAK_MASS = 4  # helium
+
+
+@dataclass(frozen=True)
+class PeakJumpSettings:
+    """One peak jump measurement: a reading at each listed whole mass.
+
+    Used by both trend and leak-check modes (leak check is one mass). The
+    readings arrive in ascending mass order, one per mass, per sweep.
+    """
+
+    masses: tuple[int, ...] = TREND_DEFAULT_MASSES
+    accuracy: int = 5
+    egain: int = 0
+    source: int = 0
+    detector: int = 3
+    filter_mode: str = "PeakMax"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "masses", tuple(sorted(set(self.masses))))
+
+    def validate(self, max_mass: int = 200) -> None:
+        if not self.masses:
+            raise ValueError("peak jump needs at least one mass")
+        if not all(1 <= m <= max_mass for m in self.masses):
+            raise ValueError(f"masses must be 1-{max_mass}, got {self.masses}")
+        if self.accuracy not in ACCURACY_CODES:
+            raise ValueError(f"accuracy must be 0-8, got {self.accuracy}")
+        if self.filter_mode not in FILTER_MODES:
+            raise ValueError(f"filter mode must be one of {FILTER_MODES}")
+        if self.source < 0:
+            raise ValueError(f"source index must be >= 0, got {self.source}")
+        if not 0 <= self.detector < len(DETECTORS):
+            raise ValueError(f"detector index must be 0-3, got {self.detector}")
+
+    @property
+    def detector_name(self) -> str:
+        return DETECTORS[self.detector]
+
+    @property
+    def first_mass(self) -> int:
+        return self.masses[0]
+
+    @property
+    def last_mass(self) -> int:
+        return self.masses[-1]
+
+    @property
+    def points_per_peak(self) -> int:
+        return 1
+
+    @property
+    def expected_points(self) -> int:
+        return len(self.masses)
+
+    @property
+    def grid_start(self) -> float:
+        return self.masses[0] - 0.5
+
+    @property
+    def grid_end(self) -> float:
+        return float(self.masses[-1])
+
+    def grid_index(self, mass: float) -> int:
+        try:
+            return self.masses.index(round(mass))
+        except ValueError:
+            return -1
+
+    def is_last(self, mass: float) -> bool:
+        return round(mass) >= self.masses[-1]
+
+    def add_args(self, name: str) -> list[str | int]:
+        return [
+            "AddPeakJump",
+            name,
+            self.filter_mode,
+            self.accuracy,
+            self.egain,
+            self.source,
+            self.detector,
+        ]
+
+    def ack_fields(self) -> dict[str, int | str]:
+        return {
+            "FilterMode": self.filter_mode,
+            "Accuracy": self.accuracy,
+            "EGainIndex": self.egain,
+            "SourceIndex": self.source,
+            "DetectorIndex": self.detector,
+        }
+
+
+class MeasurementSettings(Protocol):
+    """What the assembler, session and export need from either kind."""
+
+    @property
+    def first_mass(self) -> int: ...
+    @property
+    def last_mass(self) -> int: ...
+    @property
+    def points_per_peak(self) -> int: ...
+    @property
+    def expected_points(self) -> int: ...
+    @property
+    def grid_start(self) -> float: ...
+    @property
+    def grid_end(self) -> float: ...
+    @property
+    def detector_name(self) -> str: ...
+    @property
+    def accuracy(self) -> int: ...
+    @property
+    def egain(self) -> int: ...
+    @property
+    def source(self) -> int: ...
+    @property
+    def detector(self) -> int: ...
+    def validate(self, max_mass: int = 200) -> None: ...
+    def grid_index(self, mass: float) -> int: ...
+    def is_last(self, mass: float) -> bool: ...
+    def add_args(self, name: str) -> list[str | int]: ...
+    def ack_fields(self) -> dict[str, int | str]: ...
+
+
+@dataclass(frozen=True)
+class TrendPoint:
+    """One completed peak jump sweep: a time and one mbar value per mass."""
+
+    t: float
+    masses: tuple[int, ...]
+    mbar: tuple[float, ...]
+
+
 class SweepState(Enum):
     ACQUIRING = "acquiring"
     COMPLETE = "complete"
@@ -104,7 +257,7 @@ class Sweep:
 
     scan_id: int  # this session's sweep counter (StartingScan number in device_scan)
     serial: str
-    settings: ScanSettings
+    settings: MeasurementSettings
     utc_start: float = field(default_factory=time.time)
     device_scan: int | None = None
     measurement: str = ""
@@ -122,6 +275,10 @@ class Sweep:
     @property
     def complete(self) -> bool:
         return self.state is SweepState.COMPLETE
+
+    @property
+    def peak_jump(self) -> bool:
+        return isinstance(self.settings, PeakJumpSettings)
 
     def label(self) -> str:
         s = self.settings
@@ -177,10 +334,12 @@ class SweepAssembler:
         self.current: Sweep | None = None
         self._bound = False
         self._next_id = 1
-        self.settings: ScanSettings | None = None
+        self.settings: MeasurementSettings | None = None
+        # completed peak jump sweeps, kept compactly (a trend runs for hours)
+        self.trend: list[TrendPoint] = []
         self.measurement = ""
 
-    def arm(self, settings: ScanSettings, measurement: str) -> None:
+    def arm(self, settings: MeasurementSettings, measurement: str) -> None:
         """Set the configuration that the next sweeps belong to."""
         self.settings, self.measurement = settings, measurement
 
@@ -202,7 +361,8 @@ class SweepAssembler:
         except (IndexError, ValueError):
             pass
         self.current, self._bound = sweep, False
-        self.sweeps.append(sweep)
+        if not sweep.peak_jump:
+            self.sweeps.append(sweep)
         return closed
 
     def starting_measurement(self, args: list[str]) -> None:
@@ -224,10 +384,17 @@ class SweepAssembler:
             return None
         sweep.masses.append(m)
         sweep.raw.append(v)
-        s = sweep.settings
-        if m >= s.grid_end - 0.5 / s.points_per_peak:
+        if sweep.settings.is_last(m):
             sweep.finish()
             self.current = None
+            if sweep.peak_jump and sweep.complete:
+                self.trend.append(
+                    TrendPoint(
+                        sweep.utc_start,
+                        tuple(round(x) for x in sweep.masses),
+                        tuple(sweep.mbar),
+                    )
+                )
             return sweep
         return None
 

@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLabel, QSpinBox
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSpinBox,
+)
 
-from .model import DETECTORS, POINTS_PER_PEAK, ScanSettings
+from .model import (
+    DETECTORS,
+    FILTER_MODES,
+    LEAK_MASS,
+    POINTS_PER_PEAK,
+    TREND_DEFAULT_MASSES,
+    PeakJumpSettings,
+    ScanSettings,
+)
 from .session import DeviceState
 
 
@@ -79,21 +94,106 @@ class ScanSettingsForm(QFormLayout):
 
     def limit_to(self, st: DeviceState) -> None:
         """Offer only the masses, gains, source sets and detectors the RGA has."""
-        labels = [
-            f"{i}: {st.source_names[i]}" if i < len(st.source_names) else str(i)
-            for i in range(st.num_sources)
-        ]
-        if [self.source.itemText(i) for i in range(self.source.count())] != labels:
-            keep = self.source.currentIndex()
-            self.source.clear()
-            self.source.addItems(labels)
-            self.source.setCurrentIndex(min(max(keep, 0), len(labels) - 1))
-        if self.egain.count() != st.num_egains:
-            self.egain.clear()
-            self.egain.addItems([str(i) for i in range(st.num_egains)])
+        _limit(self.source, self.egain, self.detector, st)
         self.first.setMaximum(st.max_mass)
         self.last.setMaximum(st.max_mass)
-        fitted = max(1, len(st.detectors))
-        for i in range(self.detector.count()):
-            item = self.detector.model().item(i)  # type: ignore[attr-defined]
-            item.setEnabled(i < fitted)
+
+
+def parse_masses(text: str) -> tuple[int, ...]:
+    """'2, 18 28;44' -> (2, 18, 28, 44). Raises ValueError on anything else."""
+    parts = [p for p in text.replace(";", ",").replace(" ", ",").split(",") if p]
+    try:
+        return tuple(int(p) for p in parts)
+    except ValueError:
+        raise ValueError(f"masses must be whole numbers, got {text!r}") from None
+
+
+class PeakJumpForm(QFormLayout):
+    """Peak jump settings. ``single`` (leak check) offers one mass only."""
+
+    def __init__(self, single: bool) -> None:
+        super().__init__()
+        self.single = single
+        if single:
+            self.mass = QSpinBox(minimum=1, maximum=200, value=LEAK_MASS)
+            self.mass.setToolTip("Usually 4 (helium)")
+            self.addRow("Mass", self.mass)
+        else:
+            self.masses = QLineEdit(", ".join(map(str, TREND_DEFAULT_MASSES)))
+            self.masses.setToolTip(
+                "Whole masses, comma separated. 2 H2, 18 H2O, 28 N2/CO, "
+                "32 O2, 44 CO2, 55/57/69 hydrocarbons"
+            )
+            self.addRow("Masses", self.masses)
+        self.accuracy = QComboBox()
+        self.accuracy.addItems([str(i) for i in range(9)])
+        self.accuracy.setCurrentIndex(2 if single else 5)
+        self.accuracy.setToolTip("Lower is faster; leak check wants fast updates")
+        self.addRow("Accuracy", self.accuracy)
+        self.filter = QComboBox()
+        self.filter.addItems(FILTER_MODES)
+        self.filter.setCurrentText("PeakMax")
+        self.filter.setToolTip(
+            "PeakCenter: one point at the nominal mass. PeakMax: max over the "
+            "central ½ AMU. PeakAverage: mean over the central ¼ AMU."
+        )
+        self.addRow("Filter", self.filter)
+        self.detector = QComboBox()
+        self.detector.addItems(DETECTORS)
+        self.detector.setCurrentIndex(3)
+        self.addRow("Detector", self.detector)
+        self.egain = QComboBox()
+        self.egain.addItem("0")
+        self.addRow("eGain (sensitivity)", self.egain)
+        self.source = QComboBox()
+        self.source.addItem("0")
+        self.addRow("Source settings", self.source)
+
+    def settings(self, max_mass: int) -> PeakJumpSettings:
+        masses = (
+            (self.mass.value(),) if self.single else parse_masses(self.masses.text())
+        )
+        s = PeakJumpSettings(
+            masses=masses,
+            accuracy=self.accuracy.currentIndex(),
+            egain=self.egain.currentIndex(),
+            source=self.source.currentIndex(),
+            detector=self.detector.currentIndex(),
+            filter_mode=self.filter.currentText(),
+        )
+        s.validate(max_mass)
+        return s
+
+    def copy_common(self, s: ScanSettings) -> None:
+        """Take detector, eGain and source from the analogue settings."""
+        self.detector.setCurrentIndex(s.detector)
+        if s.egain < self.egain.count():
+            self.egain.setCurrentIndex(s.egain)
+        if s.source < self.source.count():
+            self.source.setCurrentIndex(s.source)
+
+    def limit_to(self, st: DeviceState) -> None:
+        _limit(self.source, self.egain, self.detector, st)
+        if self.single:
+            self.mass.setMaximum(st.max_mass)
+
+
+def _limit(
+    source: QComboBox, egain: QComboBox, detector: QComboBox, st: DeviceState
+) -> None:
+    labels = [
+        f"{i}: {st.source_names[i]}" if i < len(st.source_names) else str(i)
+        for i in range(st.num_sources)
+    ]
+    if [source.itemText(i) for i in range(source.count())] != labels:
+        keep = source.currentIndex()
+        source.clear()
+        source.addItems(labels)
+        source.setCurrentIndex(min(max(keep, 0), len(labels) - 1))
+    if egain.count() != st.num_egains:
+        egain.clear()
+        egain.addItems([str(i) for i in range(st.num_egains)])
+    fitted = max(1, len(st.detectors))
+    for i in range(detector.count()):
+        item = detector.model().item(i)  # type: ignore[attr-defined]
+        item.setEnabled(i < fitted)

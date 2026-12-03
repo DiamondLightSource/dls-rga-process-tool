@@ -129,6 +129,7 @@ class _Measurement:
     egain: int
     source: int
     detector: int
+    jump: list[int] | None = None  # peak jump masses; None for analogue
 
 
 @dataclass
@@ -163,6 +164,8 @@ class SimulatedRga:
         self._next_point = 0.0
         self.connected = False
         self.drop_after: int | None = None  # disconnect after N more points
+        self.selected = ""
+        self.leak = 0.0  # extra wire value added at mass 4 (helium spray)
 
     # transport interface ------------------------------------------------
     def connect(self, timeout: float) -> None:
@@ -234,6 +237,11 @@ class SimulatedRga:
         for name in self.scan_list:
             m = self.measurements[name]
             self._points.append(event(f"StartingMeasurement {name}"))
+            if m.jump is not None:
+                for mass in sorted(m.jump):
+                    v = spectrum(mass, 0.05) + (self.leak if mass == 4 else 0.0)
+                    self._points.append(event(f"MassReading {mass} {v:.6e}"))
+                continue
             self._points.append(event(f"ZeroReading {m.first - 0.5:g} 1.0e-12"))
             for tick in range(
                 m.ppp * m.first - m.ppp // 2, m.ppp * m.last + m.ppp // 2
@@ -394,12 +402,39 @@ class SimulatedRga:
         self.measurements[name] = _Measurement(
             name, first, last, ppp, acc, egain, source, det
         )
+        self.selected = name
         return frame(
             f"AddAnalog OK\n  Name {name}\n  StartMass {first}\n"
             f"  EndMass {last}\n  PointsPerPeak {ppp}\n  Accuracy {acc}\n"
             f"  EGainIndex {egain}\n  SourceIndex {source}\n"
             f"  DetectorIndex {det}"
         )
+
+    def _cmd_AddPeakJump(self, *a: str) -> bytes:  # noqa: N802
+        if e := self._mine("AddPeakJump"):
+            return e
+        name, mode, *nums = a
+        acc, egain, source, det = (int(x) for x in nums)
+        if name in self.measurements:
+            return error("AddPeakJump", 5, "Measurement name already exists")
+        self.measurements[name] = _Measurement(
+            name, 0, 0, 1, acc, egain, source, det, jump=[]
+        )
+        self.selected = name
+        return frame(
+            f"AddPeakJump OK\n  Name {name}\n  FilterMode {mode}\n"
+            f"  Accuracy {acc}\n  EGainIndex {egain}\n  SourceIndex {source}\n"
+            f"  DetectorIndex {det}"
+        )
+
+    def _cmd_MeasurementAddMass(self, mass: str = "") -> bytes:  # noqa: N802
+        if e := self._mine("MeasurementAddMass"):
+            return e
+        m = self.measurements.get(self.selected)
+        if m is None or m.jump is None:
+            return error("MeasurementAddMass", 10, "No peak jump selected")
+        m.jump.append(int(mass))
+        return frame(f"MeasurementAddMass OK\n  Mass {mass}")
 
     def _cmd_ScanAdd(self, name: str = "") -> bytes:  # noqa: N802
         if e := self._mine("ScanAdd"):

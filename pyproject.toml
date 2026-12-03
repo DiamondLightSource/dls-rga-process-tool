@@ -15,7 +15,7 @@ dependencies = [
     "numpy",
     "pyqtgraph>=0.13.7",
     # 6.10+ wheels need glibc 2.34; 6.9 is the last for RHEL 8 (glibc 2.28)
-    "pyside6-essentials>=6.9,<6.10",
+    "pyside6-essentials>=6.12,<6.13",
 ]
 dynamic = ["version"]
 license = "Apache-2.0"

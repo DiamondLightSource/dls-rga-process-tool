@@ -74,6 +74,9 @@ to a temporary file and then renamed into place.
   AMU for 1-100 at 32 ppp, about 2 min 13 s per sweep at accuracy 5.
 - Control, filament on, continuous scanning and stop were run on Oven 2 on
   2026-12-02 with no errors. Peaks fall on whole masses.
+- **Unclean exit** (`kill -9` mid-scan, filament on, 2026-12-03): the RGA
+  released control and switched the filament off by itself; seconds later it
+  was `Ready` with no owner and a new session could take control.
 
 ## Code layout
 

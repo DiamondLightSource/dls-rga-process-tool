@@ -108,3 +108,59 @@ class ReplayTransport:
 
     def close(self) -> None:
         pass
+
+
+# Recording file: a run of records, each one direction byte (b">" sent,
+# b"<" received), a 4-byte big-endian length and that many bytes, exactly as
+# they crossed the socket. Reads are recorded as they arrived (chunking kept).
+SENT, RECEIVED = b">", b"<"
+
+
+class RecordingTransport:
+    """Wrap a transport and append every byte sent and received to a file."""
+
+    def __init__(self, inner: Transport, path: str) -> None:
+        self.inner = inner
+        self.simulated = inner.simulated
+        self._f = open(path, "ab")  # noqa: SIM115 - closed in close()
+
+    def _write(self, direction: bytes, data: bytes) -> None:
+        self._f.write(direction + len(data).to_bytes(4, "big") + data)
+        self._f.flush()
+
+    def connect(self, timeout: float) -> None:
+        self.inner.connect(timeout)
+
+    def send(self, data: bytes) -> None:
+        self._write(SENT, data)
+        self.inner.send(data)
+
+    def recv(self, timeout: float) -> bytes:
+        data = self.inner.recv(timeout)
+        if data:
+            self._write(RECEIVED, data)
+        return data
+
+    def close(self) -> None:
+        try:
+            self.inner.close()
+        finally:
+            self._f.close()
+
+
+def read_recording(data: bytes) -> list[tuple[bytes, bytes]]:
+    """(direction, bytes) records from a RecordingTransport file's contents."""
+    out: list[tuple[bytes, bytes]] = []
+    i = 0
+    while i < len(data):
+        if i + 5 > len(data):
+            raise ValueError(f"truncated record header at byte {i}")
+        direction, n = data[i : i + 1], int.from_bytes(data[i + 1 : i + 5], "big")
+        if direction not in (SENT, RECEIVED):
+            raise ValueError(f"bad direction {direction!r} at byte {i}")
+        body = data[i + 5 : i + 5 + n]
+        if len(body) != n:
+            raise ValueError(f"truncated record at byte {i}")
+        out.append((direction, body))
+        i += 5 + n
+    return out

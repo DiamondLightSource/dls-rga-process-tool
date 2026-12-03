@@ -8,14 +8,12 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -41,21 +39,18 @@ from PySide6.QtWidgets import (
 
 from .export import ExportError, default_name, write_csv
 from .model import (
-    DETECTORS,
-    POINTS_PER_PEAK,
     ScanSettings,
     Sweep,
     SweepState,
     wire_to_mbar,
 )
-from .plotscale import log_display_range, mass_tick_spacing
 from .probe import ProbeResult, probe
+from .scanform import ScanSettingsForm
 from .session import DeviceSession, DeviceState, easyview_source, xtrip_text
 from .sim import SimulatedRga
+from .spectrum import DisplayScale, SpectrumPlot
 from .store import Device, Store
 from .transport import DEFAULT_PORT, TcpTransport, Transport
-
-pg.setConfigOptions(background="w", foreground="k")
 
 SIM_HOST = "simulated"
 STATE_COLOURS = {"Ready": "#c8f0c8", "InUse": "#ffe0a0", "offline": "#f0c0c0"}
@@ -66,40 +61,6 @@ def make_transport_factory(dev: Device) -> Callable[[], Transport]:
         sim = SimulatedRga(points_per_second=400.0, warmup_s=3.0)
         return lambda: sim
     return lambda: TcpTransport(dev.host, dev.port)
-
-
-SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
-PEAK_BLUE = "#0000ff"
-
-
-class DecadeAxis(pg.AxisItem):
-    """Pressure axis in the EasyView style: one tick per decade, labelled 1x10^n.
-
-    Only whole decades get a tick, so the grid is one solid line per decade.
-    """
-
-    def tickValues(self, minVal, maxVal, size):  # type: ignore[override]  # noqa: N802, N803
-        if not self.logMode:
-            return super().tickValues(minVal, maxVal, size)
-        lo, hi = int(np.ceil(minVal)), int(np.floor(maxVal))
-        step = max(1, (hi - lo + 1) // 12 + 1)
-        return [(float(step), [float(v) for v in range(lo, hi + 1, step)])]
-
-    def tickStrings(self, values, scale, spacing):  # type: ignore[override]  # noqa: N802
-        if not self.logMode:
-            return super().tickStrings(values, scale, spacing)
-        return [f"1×10{str(round(v)).translate(SUPERSCRIPT)}" for v in values]
-
-
-class MassAxis(pg.AxisItem):
-    """Mass axis: labels every 1/2/5/10... AMU, whatever fits the width."""
-
-    def tickSpacing(self, minVal, maxVal, size):  # type: ignore[override]  # noqa: N802, N803
-        major, minor = mass_tick_spacing(maxVal - minVal, size)
-        return [(major, 0.0), (minor, 0.0)]
-
-    def tickStrings(self, values, scale, spacing):  # type: ignore[override]  # noqa: N802
-        return [f"{v:g}" for v in values]
 
 
 class MainWindow(QMainWindow):
@@ -197,43 +158,8 @@ class MainWindow(QMainWindow):
 
         # 3-5. scan settings
         g = QGroupBox("3-5. Analogue scan")
-        f = QFormLayout(g)
-        self.first = QSpinBox(minimum=1, maximum=200)
-        self.last = QSpinBox(minimum=1, maximum=200)
-        h = QHBoxLayout()
-        h.addWidget(self.first)
-        h.addWidget(QLabel("to"))
-        h.addWidget(self.last)
-        h.addWidget(QLabel("AMU"))
-        f.addRow("Mass range", h)
-        self.accuracy = QComboBox()
-        self.accuracy.addItems(
-            [
-                f"{i}{' (fastest)' if i == 0 else ''}"
-                f"{' (most accurate)' if i == 8 else ''}"
-                for i in range(9)
-            ]
-        )
-        f.addRow("Accuracy", self.accuracy)
-        self.detector = QComboBox()
-        self.detector.addItems(DETECTORS)
-        f.addRow("Detector", self.detector)
-        self.ppp = QComboBox()
-        self.ppp.addItems([str(p) for p in POINTS_PER_PEAK])
-        f.addRow("Points per peak", self.ppp)
-        self.egain = QComboBox()
-        self.egain.addItem("0")
-        self.egain.setToolTip(
-            "Electronic gain index - what operators call sensitivity "
-            "(higher gain for lower pressure)"
-        )
-        f.addRow("eGain (sensitivity)", self.egain)
-        self.source = QComboBox()
-        self.source.addItem("0")
-        self.source.setToolTip(
-            "Ion source settings set on the RGA (Process Eye uses 5 on Oven 2)"
-        )
-        f.addRow("Source settings", self.source)
+        f = self.scan_form = ScanSettingsForm()
+        g.setLayout(f)
         h = QHBoxLayout()
         self.btn_start = QPushButton("Start")
         self.btn_stop = QPushButton("Stop")
@@ -293,29 +219,8 @@ class MainWindow(QMainWindow):
         head.addWidget(self.btn_full)
         QShortcut(QKeySequence("F11"), self).activated.connect(self.toggle_full_screen)
         rv.addLayout(head)
-        self.plot = pg.PlotWidget(
-            axisItems={"left": DecadeAxis("left"), "bottom": MassAxis("bottom")}
-        )
-        self.plot.setLabel("bottom", "Mass (AMU)")
-        self.plot.setLabel("left", "Pressure (mbar)")
-        self.plot.setLogMode(x=False, y=True)
-        yaxis = self.plot.getAxis("left")
-        yaxis.enableAutoSIPrefix(False)
-        yaxis.setGrid(255)  # solid black line at each decade, none vertical
-        yaxis.setPen(pg.mkPen("k"))
-        self.plot.getAxis("bottom").setPen(pg.mkPen("k"))
-        # filled peaks from the bottom of the plot, as in EasyView
-        self.curve = self.plot.plot(
-            pen=pg.mkPen(PEAK_BLUE, width=1), brush=pg.mkBrush(PEAK_BLUE)
-        )
-        # scan position: a red arrowhead on the mass axis that follows the sweep
-        self.scan_marker = pg.ScatterPlotItem(
-            symbol="t1", size=14, pen=pg.mkPen("k"), brush=pg.mkBrush("#e00000")
-        )
-        self.scan_marker.setZValue(10)
-        self.plot.addItem(self.scan_marker)
+        self.plot = SpectrumPlot()
         rv.addWidget(self.plot, 1)
-        self.plot.hideButtons()  # the stray "A" auto-range button
         h = QHBoxLayout()
         self.sweep_list = QListWidget()
         self.sweep_list.setMinimumHeight(110)
@@ -507,18 +412,9 @@ class MainWindow(QMainWindow):
         self._submit("filament_on", self.fil_num.value())
 
     def _settings(self) -> ScanSettings | None:
+        maxm = self.session.snapshot().max_mass if self.session else 200
         try:
-            s = ScanSettings(
-                first_mass=self.first.value(),
-                last_mass=self.last.value(),
-                accuracy=self.accuracy.currentIndex(),
-                points_per_peak=int(self.ppp.currentText()),
-                egain=self.egain.currentIndex(),
-                source=self.source.currentIndex(),
-                detector=self.detector.currentIndex(),
-            )
-            maxm = self.session.snapshot().max_mass if self.session else 200
-            s.validate(maxm)
+            s = self.scan_form.settings(maxm)
         except ValueError as e:
             QMessageBox.warning(self, "Invalid settings", str(e))
             return None
@@ -527,18 +423,7 @@ class MainWindow(QMainWindow):
         return s
 
     def _load_settings(self, serial: str | None) -> None:
-        s = self.store.settings(serial or "")
-        self.first.setValue(s.first_mass)
-        self.last.setValue(s.last_mass)
-        self.accuracy.setCurrentIndex(s.accuracy)
-        self.detector.setCurrentIndex(s.detector)
-        self.ppp.setCurrentText(str(s.points_per_peak))
-        self.egain.setCurrentIndex(min(s.egain, self.egain.count() - 1))
-        if self.source.count() <= s.source:
-            self.source.addItems(
-                [str(i) for i in range(self.source.count(), s.source + 1)]
-            )
-        self.source.setCurrentIndex(s.source)
+        self.scan_form.load(self.store.settings(serial or ""))
 
     def start_scan(self) -> None:
         if (s := self._settings()) is not None:
@@ -631,31 +516,14 @@ class MainWindow(QMainWindow):
                     f"{st.pending.last_mass} {st.pending.detector_name}"
                 )
             self.lbl_settings.setText(txt)
-            labels = [
-                f"{i}: {st.source_names[i]}" if i < len(st.source_names) else str(i)
-                for i in range(st.num_sources)
-            ]
-            if [self.source.itemText(i) for i in range(self.source.count())] != labels:
-                keep = self.source.currentIndex()
-                self.source.clear()
-                self.source.addItems(labels)
-                self.source.setCurrentIndex(min(max(keep, 0), len(labels) - 1))
+            self.scan_form.limit_to(st)
             if st.source_names and not self._source_defaulted:
                 self._source_defaulted = True
                 ev = easyview_source(st.source_names)
                 saved = bool(st.serial) and self.store.has_settings(st.serial)
                 if ev is not None and (self.demo or not saved):
-                    self.source.setCurrentIndex(ev)
+                    self.scan_form.source.setCurrentIndex(ev)
                     self._log(f"using source settings {ev} (EasyView, as Process Eye)")
-            if self.egain.count() != st.num_egains:
-                self.egain.clear()
-                self.egain.addItems([str(i) for i in range(st.num_egains)])
-            self.first.setMaximum(st.max_mass)
-            self.last.setMaximum(st.max_mass)
-            nd = max(1, len(st.detectors))
-            for i in range(self.detector.count()):
-                item = self.detector.model().item(i)  # type: ignore[attr-defined]
-                item.setEnabled(i < nd)
         busy = bool(st and st.busy)
         for b in (
             self.btn_fil_on,
@@ -722,40 +590,24 @@ class MainWindow(QMainWindow):
             self._draw(sweep, masses, raw)
 
     def _draw(self, sweep: Sweep, masses: list[float], raw: list[float]) -> None:
-        x = np.asarray(masses, dtype=float)
-        y = np.asarray([wire_to_mbar(v) for v in raw], dtype=float)
         st = sweep.settings
-        if self.ylog.isChecked():
-            lo, hi, cut = log_display_range(
-                y, None if self.yauto.isChecked() else self.ymin.value()
-            )
-            if not self.yauto.isChecked():
-                hi = self.ymax.value()
-            # below the noise threshold draws as nothing, leaving EasyView-style
-            # gaps between peaks (display only; the CSV keeps every reading)
-            y = np.where(y > cut, y, 10.0**lo)
-            self.curve.setData(x, y, fillLevel=lo)
-            self.plot.getViewBox().setYRange(lo, hi, padding=0)
-        else:
-            self.curve.setData(x, y, fillLevel=0.0)
-            if self.yauto.isChecked():
-                self.plot.enableAutoRange(axis="y")
-            else:
-                lo, hi = 10 ** self.ymin.value(), 10 ** self.ymax.value()
-                self.plot.getViewBox().setYRange(lo, hi, padding=0)
-        self.plot.getViewBox().setXRange(st.grid_start, st.grid_end, padding=0.005)
-        self._move_cursor(sweep, masses)
+        self.plot.show_sweep(
+            masses,
+            [wire_to_mbar(v) for v in raw],
+            (st.grid_start, st.grid_end),
+            sweep.state is SweepState.ACQUIRING,
+            self._scale(),
+        )
 
-    def _move_cursor(self, sweep: Sweep, masses: list[float]) -> None:
-        """Arrowhead at the last mass read while acquiring; hidden otherwise."""
-        if sweep.state is not SweepState.ACQUIRING or not masses:
-            self.scan_marker.setData([], [])
-            return
-        bottom = self.plot.getViewBox().viewRange()[1][0]
-        self.scan_marker.setData([masses[-1]], [bottom])
+    def _scale(self) -> DisplayScale:
+        return DisplayScale(
+            log=self.ylog.isChecked(),
+            auto=self.yauto.isChecked(),
+            fixed_min=self.ymin.value(),
+            fixed_max=self.ymax.value(),
+        )
 
     def _rescale(self) -> None:
-        self.plot.setLogMode(x=False, y=self.ylog.isChecked())
         self._shown = None  # redrawn by the next poll
 
     # --------------------------------------------------------------- sweeps

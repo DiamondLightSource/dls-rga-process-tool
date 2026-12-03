@@ -48,7 +48,7 @@ def test_demo_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     wait_until(app, lambda: s.snapshot().connected and not s.snapshot().busy)
     win.filament_on()
     wait_until(app, lambda: s.snapshot().filament.get("SummaryState") == "ON")
-    win.last.setValue(10)
+    win.scan_form.last.setValue(10)
     wait_until(app, lambda: win.btn_start.isEnabled())
     win.start_scan()
     wait_until(app, lambda: sum(x.complete for x in s.sweeps()) >= 2)

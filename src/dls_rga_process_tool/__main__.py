@@ -20,7 +20,7 @@ def _scan(o: Namespace) -> int:
     from .model import ScanSettings
     from .session import DeviceSession, completed, easyview_source
     from .sim import SimulatedRga
-    from .transport import TcpTransport, Transport
+    from .transport import RecordingTransport, TcpTransport, Transport
 
     host: str = o.host
     port: int = o.port
@@ -28,7 +28,10 @@ def _scan(o: Namespace) -> int:
     def factory() -> Transport:
         if host == "simulated":
             return SimulatedRga(points_per_second=2000, warmup_s=1.0)
-        return TcpTransport(host, port)
+        t: Transport = TcpTransport(host, port)
+        if o.record:
+            t = RecordingTransport(t, o.record)
+        return t
 
     sim_holder: list[Transport] = []
 
@@ -185,6 +188,12 @@ def main(args: Sequence[str] | None = None) -> None:
     )
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--out", default="rga-scan.csv")
+    p.add_argument(
+        "--record",
+        metavar="FILE",
+        help="append every byte sent to and received from the RGA to FILE "
+        "(for replay tests)",
+    )
     p.add_argument(
         "--info-only",
         action="store_true",

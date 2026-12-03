@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Any
 
 from .model import ScanSettings, Sweep, SweepAssembler, SweepState
@@ -39,6 +40,39 @@ APP_NAME = "dls-rga-process-tool"
 
 ON_STATES = {"ON"}
 FAIL_STATES = {"BAD-EMISSION"}
+
+
+class Phase(Enum):
+    """Where a session is in its life. Every change goes through `_enter`.
+
+    DISCONNECTED -> OBSERVING        connected, greeting read, sensor selected
+    OBSERVING    -> CONTROLLING      Control accepted
+    CONTROLLING  -> SCANNING         scan defined and started
+    SCANNING     -> CONTROLLING      stopped by operator, or stalled
+    CONTROLLING  -> OBSERVING        Release
+    any open     -> DISCONNECTED     connection lost or reconnecting
+    DISCONNECTED or OBSERVING -> CLOSED   shutdown finished (terminal)
+
+    CONTROLLING and SCANNING cannot go straight to CLOSED: shutdown has to
+    stop, turn off the filament it turned on, and release first. If that
+    fails the session stays where it is so the operator can see why.
+    """
+
+    DISCONNECTED = "disconnected"
+    OBSERVING = "observing"
+    CONTROLLING = "controlling"
+    SCANNING = "scanning"
+    CLOSED = "closed"
+
+
+TRANSITIONS: dict[Phase, set[Phase]] = {
+    Phase.DISCONNECTED: {Phase.OBSERVING, Phase.CLOSED},
+    Phase.OBSERVING: {Phase.DISCONNECTED, Phase.CONTROLLING, Phase.CLOSED},
+    Phase.CONTROLLING: {Phase.DISCONNECTED, Phase.OBSERVING, Phase.SCANNING},
+    Phase.SCANNING: {Phase.DISCONNECTED, Phase.CONTROLLING},
+    Phase.CLOSED: set(),
+}
+IN_CONTROL = {Phase.CONTROLLING, Phase.SCANNING}
 
 
 class CommandError(Exception):
@@ -67,6 +101,7 @@ class DeviceState:
     """Everything the GUI shows about one device. Copied out under a lock."""
 
     endpoint: str = ""
+    phase: str = Phase.DISCONNECTED.value
     connected: bool = False
     simulated: bool = False
     greeting: str = ""
@@ -120,8 +155,11 @@ class DeviceSession:
         self._stop = threading.Event()
         self._session_tag = secrets.token_hex(3).upper()
         self._meas_count = 0
+        self._phase = Phase.DISCONNECTED
+        # What this session must undo before it may close. Only meaningful
+        # while in control; a new connection starts with neither.
         self._owned: list[str] = []  # measurement definitions we created
-        self._enabled_filament = False
+        self._enabled_filament = False  # we turned the filament on
         self._sweep_boundary = False
         self._last_data = time.monotonic()
         self._backlog: list[Message] = []
@@ -184,6 +222,31 @@ class DeviceSession:
                 setattr(self._state, k, v)
         self._emit("state")
 
+    def _enter(self, phase: Phase, **kw: Any) -> None:
+        """Change phase (and any other state fields) in one step."""
+        old = self._phase
+        if phase is not old and phase not in TRANSITIONS[old]:
+            raise SessionError(
+                f"internal error: {old.value} -> {phase.value} is not allowed"
+            )
+        self._phase = phase
+        if phase is Phase.DISCONNECTED:
+            self._owned.clear()
+            self._enabled_filament = False
+        self._set(
+            phase=phase.value,
+            connected=phase in (Phase.OBSERVING, *IN_CONTROL),
+            in_control=phase in IN_CONTROL,
+            scanning=phase is Phase.SCANNING,
+            **kw,
+        )
+        if phase is not old:
+            log.info("%s: %s -> %s", self._state.endpoint, old.value, phase.value)
+
+    @property
+    def phase(self) -> Phase:
+        return self._phase
+
     def _run(self) -> None:
         try:
             self._connect()
@@ -217,21 +280,24 @@ class DeviceSession:
             self._t.close()
             self._t = None
 
+    def _drop_transport(self) -> None:
+        if self._t is not None:
+            self._t.close()
+        self._t = None
+        self._backlog = []
+
     def _fail(self, text: str) -> None:
-        self._set(last_error=text, connected=False)
+        self._drop_transport()
+        self._enter(Phase.DISCONNECTED, last_error=text, busy="")
         self._emit("error", text)
 
     def _lost(self, why: str) -> None:
         closed = self._asm.interrupt(f"connection lost: {why}")
-        if self._t is not None:
-            self._t.close()
-        self._t = None
+        self._drop_transport()
         resid = self._dec.residual
         self._dec = FrameDecoder()
-        self._set(
-            connected=False,
-            in_control=False,
-            scanning=False,
+        self._enter(
+            Phase.DISCONNECTED,
             last_error=f"connection lost: {why}"
             + (f" (discarded partial message {resid[:40]!r})" if resid else ""),
         )
@@ -346,14 +412,21 @@ class DeviceSession:
 
     # ------------------------------------------------------------- reading
     def _connect(self) -> None:
-        if self._t is not None:
-            self._t.close()
+        """New connection in observation mode; DISCONNECTED again if it fails."""
+        self._drop_transport()
+        self._enter(Phase.DISCONNECTED)
+        try:
+            self._open()
+        except BaseException:
+            self._drop_transport()
+            raise
+        self._enter(Phase.OBSERVING, busy="")
+        self._emit("log", f"connected to {self._state.serial} (observing)")
+
+    def _open(self) -> None:
         self._dec = FrameDecoder()
-        self._backlog = []
         t = self._factory()
-        self._set(
-            simulated=t.simulated, busy="connect", in_control=False, scanning=False
-        )
+        self._set(simulated=t.simulated, busy="connect")
         t.connect(self.timeouts.connect)
         self._t = t
         greet: Greeting | None = None
@@ -367,7 +440,6 @@ class DeviceSession:
         if not greet.compatible:
             raise SessionError(f"sensor needs protocol >= {greet.min_compat}")
         self._set(
-            connected=True,
             greeting=(f"{greet.kind} protocol {'.'.join(map(str, greet.revision))}"),
         )
         sensors = parse_sensors(self._request("Sensors"))
@@ -380,8 +452,6 @@ class DeviceSession:
         self._set(serial=serial)
         self._read_all()
         self._read_source_names()
-        self._set(busy="")
-        self._emit("log", f"connected to {serial} (observing)")
 
     def _read_source_names(self) -> None:
         names: list[str] = []
@@ -452,14 +522,14 @@ class DeviceSession:
 
     def _ensure_control(self) -> None:
         self._require_connected()
-        if self._state.in_control:
+        if self._phase in IN_CONTROL:
             return
         try:
             self._request("Control", APP_NAME, _version())
         except CommandError:
             self._read_all()  # show who owns it
             raise
-        self._set(in_control=True, owner="this application", sensor_state="InUse")
+        self._enter(Phase.CONTROLLING, owner="this application", sensor_state="InUse")
         self._emit("log", "acquired control")
 
     def _filament_state(self) -> str:
@@ -497,7 +567,7 @@ class DeviceSession:
 
     def _do_filament_off(self) -> None:
         self._require_connected()
-        if self._state.scanning:
+        if self._phase is Phase.SCANNING:
             self._do_stop()
         self._ensure_control()
         self._request("FilamentControl", "Off")
@@ -516,21 +586,21 @@ class DeviceSession:
 
     def _do_release(self) -> None:
         self._require_connected()
-        if not self._state.in_control:
+        if self._phase not in IN_CONTROL:
             return
-        if self._state.scanning:
+        if self._phase is Phase.SCANNING:
             self._do_stop()
         self._remove_owned()
         self._request("Release")
-        self._set(in_control=False)
+        self._enter(Phase.OBSERVING)
         self._read_all()
         self._emit("log", "released control")
 
     def _do_shutdown(self) -> None:
         msgs: list[str] = []
         try:
-            if self._t is not None and self._state.in_control:
-                if self._state.scanning:
+            if self._phase in IN_CONTROL:
+                if self._phase is Phase.SCANNING:
                     self._do_stop()
                 if self._enabled_filament:
                     self._do_filament_off()
@@ -542,7 +612,7 @@ class DeviceSession:
             self._set(shutdown_result="; ".join(msgs), last_error=str(e))
             self._emit("error", f"shutdown failed: {e}")
             return  # keep the worker alive so the failure stays visible
-        self._set(shutdown_result="; ".join(msgs) or "nothing to undo")
+        self._enter(Phase.CLOSED, shutdown_result="; ".join(msgs) or "nothing to undo")
         self._stop.set()
 
     def _do_disconnect(self) -> None:
@@ -616,7 +686,7 @@ class DeviceSession:
         self._request("ScanAdd", name)
         self._last_data = time.monotonic()
         self._request("ScanStart", 1)
-        self._set(scanning=True, applied=s, pending=None)
+        self._enter(Phase.SCANNING, applied=s, pending=None)
         self._emit(
             "log",
             f"scanning {s.first_mass}-{s.last_mass} amu, "
@@ -625,7 +695,7 @@ class DeviceSession:
 
     def _do_start(self, settings: ScanSettings) -> None:
         self._require_connected()
-        if self._state.scanning:
+        if self._phase is Phase.SCANNING:
             self._do_apply(settings, False)
             return
         if self._filament_state() not in ON_STATES:
@@ -635,9 +705,9 @@ class DeviceSession:
 
     def _do_stop(self) -> None:
         self._require_connected()
-        if not self._state.in_control:
+        if self._phase not in IN_CONTROL:
             return
-        self._set(scanning=False)
+        self._enter(Phase.CONTROLLING)
         try:
             self._request("ScanStop")
         finally:
@@ -652,7 +722,7 @@ class DeviceSession:
     def _do_apply(self, settings: ScanSettings, interrupt: bool) -> None:
         """Change settings. Applied at the next sweep boundary, or now."""
         settings.validate(self._state.max_mass)
-        if not self._state.scanning:
+        if self._phase is not Phase.SCANNING:
             self._set(pending=None, applied=settings)
             return
         self._set(pending=settings)
@@ -667,7 +737,7 @@ class DeviceSession:
 
     def _service_scan(self) -> None:
         """Retrigger at a sweep boundary (or rebuild with pending settings)."""
-        if not self._state.scanning or self._t is None:
+        if self._phase is not Phase.SCANNING:
             return
         if self._sweep_boundary:
             self._sweep_boundary = False
@@ -684,7 +754,7 @@ class DeviceSession:
                 closed = self._asm.interrupt(f"no data for {self.timeouts.stall:.0f} s")
             if closed:
                 self._emit("sweep", sweep_id=closed.scan_id)
-            self._set(scanning=False)
+            self._enter(Phase.CONTROLLING)
             self._emit(
                 "error",
                 "scan stalled; acquisition stopped - check the device and start again",

@@ -80,7 +80,18 @@ to a temporary file and then renamed into place.
 
 ## Code layout
 
-`protocol` (framing and parsing), `transport` (TCP and replay), `session`
-(one worker thread per device), `model` (settings, sweeps and the sweep
-assembler), `export`, `store`, `probe`, `sim` (simulated MicroVision 2 used by
-`--demo` and the tests) and `gui`. The handoff material is in `Linux-scan-handoff/`.
+`protocol` (framing and parsing), `transport` (TCP, replay and recording),
+`session` (one worker thread per device; its `Phase` enum and `TRANSITIONS`
+table define the lifecycle: disconnected, observing, controlling, scanning,
+closed), `model` (settings, sweeps and the sweep assembler), `replay`
+(sweeps rebuilt from a recording), `export`, `store`, `probe`, `sim`
+(simulated MicroVision 2 used by `--demo` and the tests), `plotscale`,
+`spectrum` (the plot widget), `scanform` (the settings form) and `gui`.
+
+## Recording real traffic for tests
+
+`scan HOST --record FILE` appends every byte sent to and received from the
+RGA to FILE. Copy a recording into `tests/fixtures/recordings/` (with the
+`.rec` extension) and `tests/test_lifecycle.py` replays it through the decoder
+and sweep assembler alone, checking that every finished sweep is a complete
+grid. This tests the code against the RGA itself rather than the simulator. The handoff material is in `Linux-scan-handoff/`.
